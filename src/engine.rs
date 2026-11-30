@@ -50,6 +50,12 @@ pub struct Snapshot {
     pub expected_packets: u64,
     pub expected_receivers: u32,
     pub scope: String,
+    #[serde(default)]
+    pub first_gap_sequence: Option<u64>,
+    #[serde(default)]
+    pub pause_count: u64,
+    #[serde(default)]
+    pub stop_reason: Option<String>,
 }
 
 pub fn now_ms() -> u64 {
@@ -81,6 +87,9 @@ impl Snapshot {
             expected_receivers: 1,
             scope: "Single-host multicast loopback; one ASM stream; no distributed timing evidence"
                 .into(),
+            first_gap_sequence: None,
+            pause_count: 0,
+            stop_reason: None,
         }
     }
     pub fn finished(&self) -> bool {
@@ -128,6 +137,31 @@ fn sockets(p: &Profile) -> Result<(UdpSocket, UdpSocket)> {
 }
 
 pub fn run(dir: &Path) -> Result<Snapshot> {
+    let mut dir = dir.to_path_buf();
+    loop {
+        let snapshot = run_once(&dir)?;
+        if snapshot.stop_reason.as_deref() != Some("RESET") {
+            return Ok(snapshot);
+        }
+        let old: Manifest = read_json(&dir.join("manifest.json"))?;
+        let manifest = Manifest {
+            run_id: Uuid::new_v4(),
+            ..old
+        };
+        let next = dir
+            .parent()
+            .context("Run directory has no parent")?
+            .join(manifest.run_id.to_string());
+        fs::create_dir(&next)?;
+        write_json(&next.join("manifest.json"), &manifest)?;
+        write_json(&next.join("snapshot.json"), &Snapshot::initial(&manifest))?;
+        let next = fs::canonicalize(next)?;
+        write_json(&dir.join("next_run.json"), &next)?;
+        dir = next;
+    }
+}
+
+fn run_once(dir: &Path) -> Result<Snapshot> {
     let manifest: Manifest = read_json(&dir.join("manifest.json"))?;
     anyhow::ensure!(manifest.schema_version == 1, "Unsupported manifest version");
     let mut snapshot = Snapshot::initial(&manifest);
@@ -157,6 +191,8 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
     }));
     let stop_rx = Arc::new(AtomicBool::new(false));
     let stop_tx = Arc::new(AtomicBool::new(false));
+    let pause_tx = Arc::new(AtomicBool::new(false));
+    let paused_ack = Arc::new(AtomicBool::new(false));
     let sent = Arc::new(AtomicU64::new(0));
     let lateness = Arc::new(AtomicU64::new(0));
     let (done_tx, done_rx) = mpsc::channel();
@@ -202,6 +238,8 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
         let stop = stop_tx.clone();
         let sent_count = sent.clone();
         let late = lateness.clone();
+        let pause = pause_tx.clone();
+        let paused = paused_ack.clone();
         scope.spawn(move || {
             let mut payload = vec![0; m.profile.payload_bytes];
             let interval = Duration::from_secs_f64(1. / m.profile.pps as f64);
@@ -210,7 +248,21 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
             let mut error = None;
             for sequence in 1..=m.profile.packets {
                 // Shift the schedule after a late send; never catch up in bursts.
-                while Instant::now() < next && !stop.load(Ordering::Relaxed) {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if pause.load(Ordering::Relaxed) {
+                        paused.store(true, Ordering::Relaxed);
+                        thread::sleep(Duration::from_millis(5));
+                        // Resume on a new deadline; paused time is never debt.
+                        next = Instant::now() + interval;
+                        continue;
+                    }
+                    paused.store(false, Ordering::Relaxed);
+                    if Instant::now() >= next {
+                        break;
+                    }
                     thread::sleep(
                         next.saturating_duration_since(Instant::now())
                             .min(Duration::from_millis(5)),
@@ -245,14 +297,30 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
         });
         let monitored = (|| -> Result<()> {
             let mut drain_until = None;
+            let mut was_paused = false;
             view.state = "RUNNING".into();
             loop {
-                if dir.join("STOP").exists() {
+                if dir.join("STOP").exists() || dir.join("RESET").exists() {
                     stop_tx.store(true, Ordering::Relaxed);
                     view.state = "ABORTED".into();
+                    view.stop_reason = Some(
+                        if dir.join("RESET").exists() {
+                            "RESET"
+                        } else {
+                            "STOP"
+                        }
+                        .into(),
+                    );
                     break;
                 }
                 if drain_until.is_none() {
+                    pause_tx.store(dir.join("PAUSE").exists(), Ordering::Relaxed);
+                    let paused = paused_ack.load(Ordering::Relaxed);
+                    if paused && !was_paused {
+                        view.pause_count += 1;
+                    }
+                    was_paused = paused;
+                    view.state = if paused { "PAUSED" } else { "RUNNING" }.into();
                     match done_rx.try_recv() {
                         Ok(error) => {
                             if let Some(e) = error {
@@ -325,6 +393,7 @@ fn update(
     let c = capture.lock().unwrap();
     view.counters = c.tracker.counters.clone();
     view.provisional_gaps = c.tracker.provisional_gaps();
+    view.first_gap_sequence = c.tracker.first_gap_sequence;
     view.malformed = c.malformed;
     view.foreign = c.foreign;
     view.sent = sent.load(Ordering::Relaxed);

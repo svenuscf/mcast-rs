@@ -31,6 +31,39 @@ const FIELDS: [&str; 8] = [
     "Drain milliseconds",
 ];
 
+fn health(s: &Snapshot) -> (&'static str, Color, Color) {
+    if s.first_gap_sequence.is_some() || s.provisional_gaps > 0 {
+        ("GAP OBSERVED — LATCHED", Color::White, Color::Red)
+    } else if s.delivery == "FAIL" || s.state == "ERROR" || !s.errors.is_empty() {
+        ("DELIVERY / INSTRUMENT FAILURE", Color::White, Color::Red)
+    } else if !s.finished() && engine::now_ms().saturating_sub(s.updated_unix_ms) > 3000 {
+        (
+            "WORKER UNAVAILABLE — CHECK EVIDENCE",
+            Color::Black,
+            Color::Yellow,
+        )
+    } else if s.counters.unique > 0 {
+        ("NO GAPS OBSERVED", Color::Black, Color::Green)
+    } else {
+        ("WAITING FOR PACKETS", Color::White, Color::DarkGray)
+    }
+}
+
+fn transport(s: &Snapshot) -> &'static str {
+    match s.state.as_str() {
+        "RUNNING" => "▶ SENDING / RECEIVING",
+        "PAUSED" => "Ⅱ PAUSED — receiver still listening",
+        "DRAINING" => "■ SENDER STOPPED — receiver draining",
+        "FINALIZED" => "■ STOPPED — run complete",
+        "ABORTED" if s.stop_reason.as_deref() == Some("RESET") => {
+            "↺ RESETTING — previous history saved"
+        }
+        "ABORTED" => "■ STOPPED — operator aborted",
+        "ERROR" => "■ STOPPED — error",
+        _ => "■ READY / PREFLIGHT",
+    }
+}
+
 pub struct App {
     pub profile: Profile,
     interfaces: Vec<(String, std::net::Ipv4Addr)>,
@@ -60,7 +93,11 @@ impl App {
     }
 
     fn active(&self) -> bool {
-        self.run_dir.is_some() && !self.snapshot.as_ref().is_some_and(Snapshot::finished)
+        self.run_dir.is_some()
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.finished() && s.stop_reason.as_deref() != Some("RESET"))
     }
 
     fn value(&self, n: usize) -> String {
@@ -137,11 +174,30 @@ impl App {
         self.previous = None;
         self.tx_pps = 0.;
         self.rx_pps = 0.;
-        self.message = "Local worker started; q detaches, x aborts. Timing is UNQUALIFIED.".into();
+        self.message = "Local worker started; p pauses/resumes, x stops, q detaches. Health stays latched for this run.".into();
         Ok(())
     }
 
     fn refresh(&mut self) {
+        // The worker owns reset/restart, including while the UI is detached.
+        // Follow at most one successor per refresh; repeated resets never block
+        // rendering or overwrite a previous run's evidence.
+        if let Some(dir) = &self.run_dir
+            && let Ok(next) = engine::read_json::<PathBuf>(&dir.join("next_run.json"))
+        {
+            match engine::read_json::<Manifest>(&next.join("manifest.json")) {
+                Ok(m) => {
+                    self.profile = m.profile;
+                    self.run_dir = Some(next);
+                    self.snapshot = None;
+                    self.previous = None;
+                    self.tx_pps = 0.;
+                    self.rx_pps = 0.;
+                    self.message = "Reset complete: new run ID, sequence 1, fresh health history. Previous evidence retained.".into();
+                }
+                Err(e) => self.message = format!("Cannot follow reset run: {e:#}"),
+            }
+        }
         let Some(dir) = &self.run_dir else {
             return;
         };
@@ -210,6 +266,27 @@ impl App {
                     }
                     KeyCode::Char('i') if !self.active() => self.cycle_interface(),
                     KeyCode::Char('s') if !self.active() => self.start()?,
+                    KeyCode::Char('r') if !self.active() => self.start()?,
+                    KeyCode::Char('r') if self.active() => {
+                        if let Some(dir) = &self.run_dir { fs::write(dir.join("RESET"), b"operator reset\n")?; }
+                        self.message = "Reset requested: restarting at sequence 1 with a new run ID; old evidence retained".into();
+                    }
+                    KeyCode::Char('s') if self.run_dir.as_ref().is_some_and(|d| d.join("PAUSE").exists()) => {
+                        if let Some(dir) = &self.run_dir { fs::remove_file(dir.join("PAUSE"))?; }
+                        self.message = "Resume requested; sequence and health history continue".into();
+                    }
+                    KeyCode::Char('p') | KeyCode::Char(' ') if self.active() && self.snapshot.as_ref().is_none_or(|s| matches!(s.state.as_str(), "PREFLIGHT" | "RUNNING" | "PAUSED")) => {
+                        if let Some(dir) = &self.run_dir {
+                            let marker = dir.join("PAUSE");
+                            if marker.exists() {
+                                fs::remove_file(marker)?;
+                                self.message = "Resume requested; next sequence continues, no catch-up burst".into();
+                            } else {
+                                fs::write(marker, b"operator pause\n")?;
+                                self.message = "Pause requested; receiver keeps listening, health stays unchanged".into();
+                            }
+                        }
+                    }
                     KeyCode::Char('v') => {
                         self.profile.validate_host()?;
                         self.message = "Profile valid. ASM; IGMP system default/unverified; assumes path MTU >=1500. Not a timing qualification.".into();
@@ -227,7 +304,7 @@ impl App {
                         if let Some(dir) = &self.run_dir { fs::write(dir.join("STOP"), b"operator abort\n")?; }
                         self.message = "Abort requested; preserving partial results".into();
                     }
-                    KeyCode::Char('?') => self.message = "Enter edit; i interface; v validate; s start; x abort; w/l save/load profile.json; q detach. Reattach: --attach RUN_DIR".into(),
+                    KeyCode::Char('?') => self.message = "Enter edit; i interface; v validate; s start/resume; p/Space pause/resume; x stop; r reset to sequence 1; w/l save/load; q detach. Colors show sequence history.".into(),
                     _ => {},
                 }
                 Ok(())
@@ -243,12 +320,12 @@ impl App {
 
     pub fn draw(&self, f: &mut Frame) {
         let rows = Layout::vertical([
-            Constraint::Length(3),
+            Constraint::Length(4),
             Constraint::Min(10),
             Constraint::Length(5),
         ])
         .split(f.area());
-        f.render_widget(Paragraph::new("mcast-rs  /  multicast delivery instrument  /  prototype 0.1\nOne local ASM stream • Timing UNQUALIFIED • No distributed acceptance verdict")
+        f.render_widget(Paragraph::new("mcast-rs  /  multicast delivery instrument  /  prototype 0.1\n▶ [s] Start / Resume    Ⅱ [p / Space] Pause / Resume    ■ [x] Stop    ↺ [r] Reset    [q] Detach\nOne local ASM stream • Timing UNQUALIFIED • Colors show reception history")
             .style(Style::default().fg(Color::Cyan)), rows[0]);
         let columns = Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)])
             .split(rows[1]);
@@ -298,7 +375,9 @@ impl App {
         let stats = if let Some(s) = &self.snapshot {
             let stale = !s.finished() && engine::now_ms().saturating_sub(s.updated_unix_ms) > 3000;
             format!(
-                "State: {}{}\nRun: {}\nElapsed: {:.1}s\nLocal receiver: 1 expected\n\nSent: {} / {}\nUnique received: {}\nLive TX / RX: {:.1} / {:.1} PPS\nProvisional gaps: {}\nDuplicates / reordered: {} / {}\nMalformed / foreign / invalid seq: {} / {} / {}\nMax sender deadline lateness: {} us\n\nDelivery: {}\nTiming: {}\nOverall: {}\nMissing ranges (first 8): {:?}\n{}\nEvidence: {}",
+                "{}\n{}\nState: {}{}\nRun: {}\nElapsed: {:.1}s / pauses: {}\nLocal receiver: 1 expected\n\nSent: {} / {}\nUnique received: {}\nLive TX / RX: {:.1} / {:.1} PPS\nProvisional gaps: {}\nFirst gap sequence (latched): {:?}\nDuplicates / reordered: {} / {}\nMalformed / foreign / invalid seq: {} / {} / {}\nMax sender deadline lateness: {} us\n\nDelivery: {}\nTiming: {}\nOverall: {}\nMissing ranges (first 8): {:?}\n{}\nEvidence: {}",
+                transport(s),
+                health(s).0,
                 s.state,
                 if stale {
                     " — STALE WORKER; evidence incomplete"
@@ -307,12 +386,14 @@ impl App {
                 },
                 s.run_id,
                 s.elapsed_secs,
+                s.pause_count,
                 s.sent,
                 s.expected_packets,
                 s.counters.unique,
                 self.tx_pps,
                 self.rx_pps,
                 s.provisional_gaps,
+                s.first_gap_sequence,
                 s.counters.duplicates,
                 s.counters.reordered,
                 s.malformed,
@@ -331,8 +412,13 @@ impl App {
         } else {
             "No active run.\n\nChoose an explicit interface, edit the stream,\nvalidate with v, then start with s.\n\nThis prototype receives its own multicast locally.\nIt does not prove routed delivery or clock alignment.\n\nResults are saved automatically under runs/.".into()
         };
+        let panel_style = self.snapshot.as_ref().map_or(Style::default(), |s| {
+            let (_, fg, bg) = health(s);
+            Style::default().fg(fg).bg(bg)
+        });
         f.render_widget(
             Paragraph::new(stats)
+                .style(panel_style)
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
@@ -341,7 +427,7 @@ impl App {
                 .wrap(Wrap { trim: false }),
             columns[1],
         );
-        f.render_widget(Paragraph::new(format!("{}\n↑/↓ select  Enter edit  i interface  v validate  s start  x abort  w/l save/load  ? help  q detach", self.message))
+        f.render_widget(Paragraph::new(format!("{}\n↑/↓ select  Enter edit  i interface  v validate  s start  p pause/resume  x stop  r reset  w/l save/load  ? help  q detach", self.message))
             .block(Block::default().borders(Borders::ALL).title(" Operator ")).wrap(Wrap { trim: false }), rows[2]);
     }
 }
@@ -361,6 +447,60 @@ pub fn launch(profile: Profile, attach: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn received() -> Snapshot {
+        let mut s = Snapshot::initial(&Manifest {
+            schema_version: 1,
+            run_id: Uuid::nil(),
+            profile: Profile::default(),
+        });
+        s.counters.unique = 1;
+        s
+    }
+
+    #[test]
+    fn green_survives_pause_stop_and_serialized_reattach() {
+        let mut s = received();
+        for state in ["RUNNING", "PAUSED", "RUNNING", "ABORTED", "FINALIZED"] {
+            s.state = state.into();
+            assert_eq!(health(&s).2, Color::Green, "{state}");
+        }
+        let restored: Snapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(health(&restored).2, Color::Green);
+        assert!(transport(&restored).starts_with('■'));
+    }
+
+    #[test]
+    fn gap_stays_red_after_recovery_pause_stop_and_reattach() {
+        let mut s = received();
+        s.first_gap_sequence = Some(2);
+        // A late reordered arrival can clear live gaps and complete delivery.
+        s.provisional_gaps = 0;
+        s.delivery = "COMPLETE".into();
+        for state in ["RUNNING", "PAUSED", "FINALIZED", "ABORTED"] {
+            s.state = state.into();
+            let restored: Snapshot =
+                serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!(health(&restored).2, Color::Red, "{state}");
+        }
+        let fresh = received();
+        assert_eq!(health(&fresh).2, Color::Green);
+    }
+
+    #[test]
+    fn draws_large_green_or_red_panel_and_transport_state() {
+        let mut app = App::new(Profile::default()).unwrap();
+        let mut s = received();
+        s.state = "PAUSED".into();
+        app.snapshot = Some(s);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(100, 20)].bg, Color::Green);
+        app.snapshot.as_mut().unwrap().first_gap_sequence = Some(2);
+        app.snapshot.as_mut().unwrap().state = "FINALIZED".into();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(100, 20)].bg, Color::Red);
+    }
     #[test]
     fn draws_configuration_and_honest_measurement_labels() {
         let mut terminal =

@@ -32,7 +32,12 @@ to start. No multicast traffic is generated until you start a run. Choosing a
 physical interface sends real multicast onto that network; choose loopback for
 a host-only check.
 
-- **x:** abort and preserve partial results.
+- **p / Space:** pause/resume sending; reception continues and sequence numbers
+  continue from where they left off. **s** also resumes a paused run.
+- **x:** stop/abort and preserve partial results.
+- **r:** reset and immediately restart at sequence 1. The worker creates a fresh
+  run ID and result directory, preserving the previous run's evidence. The TUI
+  follows the new run automatically, including after detaching and reattaching.
 - **q / Ctrl-C:** detach the TUI; the separate worker continues the finite run.
 - **w / l:** save/load `profile.json` in the current directory.
 - **?:** show controls.
@@ -44,6 +49,19 @@ automatic JSON evidence under `runs/`. Configuration is locked during a run.
 The receiver deliberately uses an exclusive UDP port; a port conflict is an
 explicit error. The TUI currently assumes a reasonably sized terminal; a small
 terminal may clip detail.
+
+The large live-results panel turns **green** after packets arrive without a
+sequence gap and **red** when a gap is observed. Red is latched by the receiver,
+so a brief gap cannot disappear between display refreshes. Both colors survive
+pause, stop, completion, and reattachment; only a new/reset run starts a fresh
+history. Reset does not erase old results. A gap that is later filled by a
+reordered packet keeps the red warning while the final missing count can be zero.
+Green means no gaps observed, not a qualified timing/acceptance PASS. Before any
+traffic the panel is neutral; worker unavailability is shown separately.
+
+Transport state is independent: **▶ sending/receiving**, **Ⅱ paused**, and
+**■ stopped**. A deliberate pause does not generate a loss alarm. Sequence IDs
+remain continuous on resume; paused time does not cause a catch-up burst.
 
 List interfaces or run the host-only 100-packet smoke check:
 
@@ -64,6 +82,9 @@ is useful for checks; normal operation uses the TUI. Run directories contain a
 frozen `manifest.json`, atomically published `snapshot.json`, and final
 `result.json`. UI-started runs also retain `worker.log`. Artifacts are ignored by
 Git. A stale snapshot indicates an unavailable worker and is never a pass.
+Reset runs are linked by `next_run.json`; the original run's `result.json` remains
+available, and attaching to its directory follows the successor. The original
+worker log continues to cover resets made by that worker.
 
 **Limits:** timing is always UNQUALIFIED. Complete local delivery produces
 overall INCONCLUSIVE, never acceptance PASS. This prototype does not implement
@@ -144,7 +165,8 @@ python3 scripts/check_local_prototype.py
 ```
 
 The Python lifecycle check uses a real Unix PTY and real loopback multicast to
-edit a TUI field, start traffic, detach, reattach, and abort. It requires local
+edit a TUI field, start traffic, pause/resume across detach/reattach, reset into a
+fresh run, and abort. It requires local
 UDP permissions. Unit tests cover malformed headers, profile rejection, sequence
 boundaries, duplicates, reordering, and loss at either end of a stream.
 

@@ -42,7 +42,24 @@ are counted only as duplicates. Live gaps exclude the not-yet-observed tail and
 are provisional; final missing ranges cover the whole expected sequence space.
 
 After sender completion, reception continues for the configured drain interval.
-An explicit STOP marker aborts the run. No packet repair or retransmission occurs.
+An explicit STOP marker aborts the run. PAUSE suspends sending while the receiver
+continues listening; removing it resumes at the next sequence without resetting
+the bitmap or sending a catch-up burst. Acknowledged pauses are counted. RESET
+finalizes the previous partial run with a RESET reason, then the worker creates
+a new run UUID, manifest, and result directory and restarts at sequence 1. The
+previous directory links to its successor through `next_run.json`; old artifacts
+are retained. In-flight packets with the old UUID are foreign to the new run.
+These controls work independently of TUI attachment.
+
+The receiver records the first observed sequence-gap position persistently in
+snapshots and results. This historical marker is not cleared when reordered
+packets fill the bitmap. The TUI uses it for the latched red warning while final
+loss accounting continues to use the complete received set. Green/red history
+survives stopping; a reset/new run creates a fresh history. No deliberate pause
+is interpreted as packet loss. This version does not implement a separate
+traffic-silence timeout alarm.
+
+No packet repair or retransmission occurs.
 Acquisition errors are visible, and snapshots without a fresh heartbeat are stale.
 Post-finalization packets are not captured by this prototype.
 

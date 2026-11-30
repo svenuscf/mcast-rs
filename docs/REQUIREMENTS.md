@@ -154,6 +154,11 @@ not imply they already exist.
 - **RUN-06:** Configuration is immutable once armed. Edits apply to a new run.
   Stop/abort MUST preserve partial evidence and MUST NOT report a completed pass.
   TUI disconnect MUST NOT stop traffic or destroy evidence.
+- **RUN-07:** Pause MUST suspend sending while keeping the receiver active and
+  preserving sequence state and reception history. Resume MUST continue at the
+  next sequence without a catch-up burst. Reset MUST restart at sequence 1 in a
+  new run ID, preserve the previous partial evidence, and reject delayed packets
+  from the previous run. Reset MUST NOT require a manual stop/start cycle.
 
 ## 7. Interactive TUI
 
@@ -179,6 +184,17 @@ not imply they already exist.
 - **UI-07:** Color MUST be supplemented by text states. Keyboard navigation,
   help, terminal resize, and a useful compact layout MUST be supported. Final
   reports MUST remain accessible after reconnecting.
+- **UI-08:** A prominent reception-health panel MUST turn green after valid
+  traffic without gaps and latch red upon a sequence-gap observation. A later
+  reordered packet may resolve the final loss count, but MUST NOT clear this
+  historical warning. Instrument errors and confirmed final loss MUST also be
+  conspicuous. A deliberate sender pause MUST NOT create a loss alarm.
+- **UI-09:** Health history MUST survive pause, resume, stop, completion, and
+  TUI reattachment. Only a new/reset run clears its history. Green MUST describe
+  sequence reception history, not substitute for an acceptance verdict.
+- **UI-10:** Play (▶), pause (Ⅱ), stop (■), and reset (↺) controls MUST have text
+  labels and keyboard shortcuts. Transport state MUST be separate from the
+  retained green/red reception-health state.
 
 ## 8. Verdicts and retained evidence
 

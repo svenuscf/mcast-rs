@@ -17,7 +17,7 @@ fn main() -> Result<()> {
         None => ui::launch(Profile::default(), None),
         Some("--help" | "-h") => {
             println!(
-                "mcast-rs — local multicast diagnostic prototype\n\n  mcast-rs                      Interactive terminal UI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: Enter edit, i interface, v validate, s start, x abort, q detach.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
+                "mcast-rs — local multicast diagnostic prototype\n\n  mcast-rs                      Interactive terminal UI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: Enter edit, i interface, v validate, s start/resume, p/Space pause/resume,\nx stop, r reset to sequence 1, q detach. Green/red sequence history stays latched.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
             );
             Ok(())
         }

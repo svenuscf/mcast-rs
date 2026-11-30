@@ -23,9 +23,13 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug/mcast-rs"
 
 
-def wait_for(predicate, timeout=10):
+def wait_for(predicate, timeout=10, fd=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        # A PTY has a small output buffer. Keep consuming full-panel redraws
+        # while waiting, as a real terminal would, so rendering cannot block keys.
+        if fd is not None:
+            drain(fd, 0.02)
         value = predicate()
         if value:
             return value
@@ -103,16 +107,56 @@ def main():
     run_dir = manifest_path.parent
     assert read_json(manifest_path)["profile"]["pps"] == 200
     wait_for(lambda: (s := read_json(run_dir / "snapshot.json")) and s["sent"] > 0)
-    drain(fd)
+    os.write(fd, b"p")
+    paused = wait_for(lambda: (s := read_json(run_dir / "snapshot.json")) and s["state"] == "PAUSED" and s, fd=fd)
+    output = drain(fd, 0.4)
+    assert read_json(run_dir / "snapshot.json")["sent"] == paused["sent"]
+    assert paused["first_gap_sequence"] is None
+    close_ui(pid, fd)
+    # Pausing must persist while detached; attaching must not implicitly resume.
+    assert read_json(run_dir / "snapshot.json")["state"] == "PAUSED"
+    pid, fd = open_ui("--attach", run_dir)
+    output = drain(fd)
+    assert b"PAUSED" in output
+    os.write(fd, b"s")
+    wait_for(lambda: (s := read_json(run_dir / "snapshot.json")) and s["state"] == "RUNNING", fd=fd)
     close_ui(pid, fd)
     result = wait_for(lambda: read_json(run_dir / "result.json"))
     assert result["sent"] == 400 and result["counters"]["unique"] == 400, result
     assert result["delivery"] == "COMPLETE" and result["overall"] == "INCONCLUSIVE", result
+    assert result["pause_count"] == 1 and result["first_gap_sequence"] is None, result
     pid, fd = open_ui("--attach", run_dir)
     output = drain(fd)
     assert b"FINALIZED" in output and b"COMPLETE" in output, output[-2000:]
     close_ui(pid, fd)
-    print("PASS: TUI field edit, real multicast, detach, completion, and reattach")
+    print("PASS: TUI edit, multicast, pause/detach/reattach/resume, no sequence gaps")
+
+    # Reset from the TUI, then detach immediately: the worker must own restart.
+    profile["packets"] = 400
+    profile_path.write_text(json.dumps(profile))
+    before = set((ROOT / "runs").glob("*/manifest.json"))
+    pid, fd = open_ui("--profile", profile_path)
+    drain(fd)
+    os.write(fd, b"s")
+    reset_manifest = wait_for(lambda: next(iter(set((ROOT / "runs").glob("*/manifest.json")) - before), None))
+    reset_dir = reset_manifest.parent
+    wait_for(lambda: (s := read_json(reset_dir / "snapshot.json")) and s["sent"] > 0, fd=fd)
+    os.write(fd, b"r")
+    # A single read cycle handles r before q; close_ui allows the next event.
+    drain(fd, 0.1)
+    close_ui(pid, fd)
+    next_dir = Path(wait_for(lambda: read_json(reset_dir / "next_run.json")))
+    previous = read_json(reset_dir / "result.json")
+    assert previous["stop_reason"] == "RESET" and previous["sent"] < 400, previous
+    assert read_json(next_dir / "manifest.json")["run_id"] != previous["run_id"]
+    new_result = wait_for(lambda: read_json(next_dir / "result.json"))
+    assert new_result["sent"] == 400 and new_result["counters"]["unique"] == 400, new_result
+    assert new_result["first_gap_sequence"] is None and new_result["pause_count"] == 0, new_result
+    pid, fd = open_ui("--attach", reset_dir)
+    output = drain(fd)
+    assert b"FINALIZED" in output and b"COMPLETE" in output, output[-2000:]
+    close_ui(pid, fd)
+    print("PASS: reset restarts at sequence 1 with a new run ID while retaining old evidence")
 
     # Abort a separate, longer run; it must preserve partial results.
     profile["packets"] = 10000

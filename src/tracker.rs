@@ -13,6 +13,7 @@ pub struct Tracker {
     bits: Vec<u64>,
     highest: u64,
     pub counters: Counters,
+    pub first_gap_sequence: Option<u64>,
 }
 
 impl Tracker {
@@ -22,6 +23,7 @@ impl Tracker {
             bits: vec![0; expected.div_ceil(64) as usize],
             highest: 0,
             counters: Counters::default(),
+            first_gap_sequence: None,
         }
     }
 
@@ -39,6 +41,9 @@ impl Tracker {
         }
         *word |= mask;
         self.counters.unique += 1;
+        if seq > self.highest + 1 && self.first_gap_sequence.is_none() {
+            self.first_gap_sequence = Some(self.highest + 1);
+        }
         if seq < self.highest {
             self.counters.reordered += 1;
         }
@@ -107,6 +112,7 @@ mod tests {
             t.observe(s);
         }
         assert!(t.missing_ranges().is_empty());
+        assert_eq!(t.first_gap_sequence, Some(2));
         assert_eq!(t.counters.unique, 65);
         assert_eq!(t.counters.duplicates, 1);
         assert_eq!(t.counters.reordered, 63);
