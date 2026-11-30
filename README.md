@@ -83,6 +83,12 @@ Reopen a live run or its completed result using the directory displayed by the U
 cargo run --locked -- --attach runs/RUN_ID
 ```
 
+Opening a network profile whose session already exists automatically restores
+that session. Start reattaches instead of attempting to overwrite its directory.
+A completed session needs a fresh shared session for another test. In the Docker
+lab, run `python3 scripts/docker_lab.py prepare` after both endpoints finish,
+then reopen the two ready profiles.
+
 A saved profile can also be opened with `--profile profile.json`, or executed
 synchronously with `--headless profile.json runs/NEW_DIRECTORY`. Headless mode
 is useful for checks; normal operation uses the TUI. Run directories contain a
@@ -177,6 +183,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 python3 scripts/check_local_prototype.py
 ```
+
+On the Linux Docker lab host, `python3 scripts/check_network_ui.py` additionally
+checks Start and completed-session reopening through both network TUIs.
 
 The Python lifecycle check uses a real Unix PTY and real loopback multicast to
 edit a TUI field, start traffic, pause/resume across detach/reattach, reset into a

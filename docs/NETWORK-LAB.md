@@ -36,7 +36,9 @@ For a new network run, stop old endpoints, export a fresh session on the sender,
 and import it on receivers. The one-key **r** reset remains available in Local
 mode. Network mode deliberately requires redistributing the new session until
 coordinated remote reset exists; changing only the sender's UUID would strand
-receivers on the old session. The TUI refuses to reuse an existing run directory.
+receivers on the old session. Reopening a used profile restores its saved session;
+Start reattaches without creating another worker or overwriting evidence. A new
+test still requires a fresh shared session.
 
 Receivers must listen before the sender starts to measure the whole stream.
 Manual readiness/finalization is recorded as diagnostic operation; these runs
@@ -57,6 +59,7 @@ cd /home/svenus/mcast-rs-prototype
 docker build -t mcast-rs:prototype .
 python3 scripts/docker_lab.py setup
 python3 scripts/docker_lab.py check
+python3 scripts/check_network_ui.py
 python3 scripts/docker_lab.py prepare
 ```
 

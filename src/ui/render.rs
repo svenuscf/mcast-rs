@@ -44,6 +44,12 @@ fn source(p: &Profile) -> String {
 }
 
 fn controls(app: &App) -> &'static str {
+    if app.view == View::Live
+        && app.profile.role != Role::Local
+        && app.snapshot.as_ref().is_some_and(|s| s.finished())
+    {
+        return "2 Setup: new shared session     3 Details     q Detach";
+    }
     match app.view {
         View::Setup => match app.profile.role {
             Role::Receiver => {
@@ -214,6 +220,12 @@ fn live(app: &App, f: &mut Frame, area: Rect, accent: Color) {
                     number(first)
                 )));
             }
+        }
+        if s.finished() && s.role != Role::Local {
+            lines.push(Line::from(""));
+            lines.push(Line::from(
+                "Session closed · use a fresh shared session in Setup.",
+            ));
         }
     } else {
         lines.push(Line::from("No active run."));

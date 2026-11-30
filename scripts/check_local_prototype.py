@@ -133,6 +133,37 @@ def main():
     close_ui(pid, fd)
     print("PASS: TUI edit, multicast, pause/detach/reattach/resume, no sequence gaps")
 
+    # Reopening completed network sessions must restore the result, not attempt
+    # mkdir again and surface OS error 17. These are explicitly UI-only fixtures;
+    # no network worker should be launched and no saved evidence may change.
+    for role in ["sender", "receiver"]:
+        run_id = str(uuid.uuid4())
+        session = dict(schema_version=1, run_id=run_id, group=profile["group"], port=profile["port"],
+                       sender_source="127.0.0.1", payload_bytes=256, packets=400,
+                       pps=100, ttl=1, drain_ms=500)
+        saved_profile = dict(profile, role=role, session=session)
+        folder = ROOT / "runs" / run_id
+        folder.mkdir()
+        manifest = dict(schema_version=1, run_id=run_id, profile=saved_profile)
+        fixture = dict(result, run_id=run_id, role=role,
+                       scope="UI-only completed-session regression fixture; not a network measurement")
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        (folder / "snapshot.json").write_text(json.dumps(fixture))
+        (folder / "result.json").write_text(json.dumps(fixture))
+        saved_path = test_dir / f"completed-{role}.json"
+        saved_path.write_text(json.dumps(saved_profile))
+        original = {p.name: p.read_bytes() for p in folder.iterdir()}
+        pid, fd = open_ui("--profile", saved_path)
+        output = drain(fd)
+        assert b"COMPLETE" in output, output[-2000:]
+        assert b"Session closed" in output, output[-2000:]
+        os.write(fd, b"s")
+        output = drain(fd)
+        assert b"os error" not in output.lower(), output[-2000:]
+        close_ui(pid, fd)
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == original
+    print("PASS: completed sender/receiver sessions reopen without OS error or evidence changes")
+
     # Reset from the TUI, then detach immediately: the worker must own restart.
     profile["packets"] = 400
     profile_path.write_text(json.dumps(profile))

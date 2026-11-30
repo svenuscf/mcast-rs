@@ -194,13 +194,16 @@ impl App {
             profile: self.profile.clone(),
         };
         let dir = PathBuf::from("runs").join(m.run_id.to_string());
+        if self.profile.role != Role::Local && dir.exists() {
+            return self.load_existing_session(dir);
+        }
         fs::create_dir_all("runs")?;
-        fs::create_dir(&dir).map_err(|e| {
-            anyhow::anyhow!(
-                "Create run {}: {e}. Export a fresh shared session for a new network run.",
-                dir.display()
-            )
-        })?;
+        if let Err(e) = fs::create_dir(&dir) {
+            if e.kind() == std::io::ErrorKind::AlreadyExists && self.profile.role != Role::Local {
+                return self.load_existing_session(dir);
+            }
+            return Err(anyhow::anyhow!("Create run {}: {e}", dir.display()));
+        }
         engine::write_json(&dir.join("manifest.json"), &m)?;
         engine::write_json(&dir.join("snapshot.json"), &Snapshot::initial(&m))?;
         let log = fs::File::create(dir.join("worker.log"))?;
@@ -231,6 +234,22 @@ impl App {
             Role::Receiver => "Listening. Start the sender when ready.",
             Role::Sender => "Sending. Delivery health is shown on the receiver.",
             Role::Local => "Running. Reception health stays latched for this run.",
+        }
+        .into();
+        Ok(())
+    }
+
+    fn load_existing_session(&mut self, dir: PathBuf) -> Result<()> {
+        if !dir.join("manifest.json").exists() || !dir.join("snapshot.json").exists() {
+            self.message = "Session directory is initializing or incomplete. Retry shortly or use a fresh session.".into();
+            return Ok(());
+        }
+        self.attach(dir)?;
+        self.view = View::Live;
+        self.message = if self.snapshot.as_ref().is_some_and(Snapshot::finished) {
+            "Session closed. Use a fresh shared session in 2 Setup. Saved results retained."
+        } else {
+            "Reattached to the existing session; no duplicate worker started."
         }
         .into();
         Ok(())
@@ -506,6 +525,13 @@ pub fn launch(profile: Profile, attach: Option<PathBuf>) -> Result<()> {
     let mut app = App::new(profile)?;
     if let Some(dir) = attach {
         app.attach(dir)?;
+    } else if app.profile.role != Role::Local
+        && let Some(session) = &app.profile.session
+    {
+        let dir = PathBuf::from("runs").join(session.run_id.to_string());
+        if dir.join("manifest.json").exists() {
+            app.load_existing_session(dir)?;
+        }
     }
     ratatui::run(|terminal| app.run(terminal))
 }
