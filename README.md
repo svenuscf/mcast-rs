@@ -1,0 +1,83 @@
+# mcast-rs
+
+A Rust multicast test instrument with an interactive terminal UI, continuing
+[Chun Fung Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
+
+**Status: requirements draft. No application code exists yet.** The project name
+is provisional. This repository was initialized on 1 December 2026.
+
+## Why this exists
+
+The original tool addressed a financial customer's requirement: transport
+1,000,000 multicast packets to 1,000 receivers, with no receiver losing even one
+packet and with the arrival spread of each packet across receivers within 10 ms.
+
+The modern implementation preserves the same intent: generate known multicast
+traffic, measure what actually arrives, and make every failure visible. The
+historical requirement motivates this project; it is not a claim that the Java
+implementation measured cross-receiver timing.
+
+## Planned operator experience
+
+Open a terminal UI, define streams, select interfaces and receiver memberships,
+check readiness, and start a finite acceptance run or a continuous diagnostic run.
+Watch stream and receiver statistics live, then inspect exact missing sequences,
+timing violations, and measurement limitations in a saved report.
+
+The interaction takes inspiration from Cisco TRex's stream-oriented console and
+TUI. This is an independent multicast measurement project, with no TRex
+compatibility or performance claim.
+
+The full system will have three roles:
+
+- **Sender:** generates paced, sequence-numbered IPv4 UDP multicast streams.
+- **Receiver agent:** joins groups and records delivery and arrival timestamps.
+- **Coordinator with TUI:** configures runs, tracks the expected receiver set,
+  displays live summaries, and reconciles evidence into final verdicts.
+
+A standalone sender/receiver workflow will remain available for quick diagnosis.
+The measurement engine must keep running if the TUI disconnects.
+
+## Acceptance target
+
+For the baseline profile, every expected receiver must receive each sequence in
+the 1,000,000-packet range. For each sequence, the difference between the earliest
+and latest first valid arrival across all 1,000 receivers must be at most 10 ms,
+including the declared measurement uncertainty.
+
+The baseline is **1,000,000 packets total, not 1,000,000 packets per second**.
+PPS and payload size remain configurable. With multiple streams, each stream has
+its own count and expected receiver set; the total is their explicit sum.
+
+Results distinguish delivery failure, timing failure, incomplete measurement,
+and an operator-aborted run. A green traffic indicator is never a final pass.
+
+## Scope and platform
+
+Linux is the proposed first measurement platform because it exposes multicast
+membership, kernel receive timestamps, and optional NIC hardware timestamps.
+Rust is the implementation language; Ratatui/Crossterm are proposed TUI
+dependencies, subject to an implementation decision. No dependency versions have
+been selected or benchmark results established.
+
+Initial scope includes IPv4, ASM and SSM memberships, finite and continuous
+streams, multiple streams, live statistics, exact loss accounting, and saved
+evidence. PIM-SM/PIM-SSM are network-under-test scenarios, not router protocols
+implemented by this application. IGMP behavior is mediated by the host kernel.
+
+## Documents
+
+- [Intent](docs/INTENT.md): customer problem, principles, and non-goals.
+- [Requirements](docs/REQUIREMENTS.md): normative behavior and acceptance cases.
+- [Design direction](docs/DESIGN.md): proposed Rust architecture and TUI workflow.
+- [Delivery plan](docs/ROADMAP.md): staged implementation and unresolved choices.
+- [Technical references](docs/REFERENCES.md): primary sources behind the draft.
+
+There are no build, installation, or executable commands yet. The next step is
+reviewing these documents, followed by a small, testable measurement core.
+
+## Provenance and licensing
+
+The historical program is credited above. This repository currently contains
+new project documentation and does not copy the Java source. Licensing for new
+work is an open owner decision; no license is assumed for the historical code.
