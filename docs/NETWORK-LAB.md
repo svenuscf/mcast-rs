@@ -15,11 +15,11 @@ management channel. A UUID/source filter provides isolation, not authentication.
 1. Build with `cargo build --release --locked` on each supported target, or use
    the provided Docker image. An Apple Silicon executable cannot run on Linux
    x86_64; build for the actual target.
-2. Start `mcast-rs --sender`. Choose the transmitting interface with **i** and
+2. Start `mcast-rs --sender`. Open **2 Setup**, choose the transmitting interface with **i** and
    edit group, port, TTL, rate, size, and count. Press **e** to export a fresh
    `session.json` and select Sender mode. Do not start sending yet.
 3. Copy `session.json` to the receiver's working directory. Start
-   `mcast-rs --receiver`, press **o** to import it, choose that host's receiving
+   `mcast-rs --receiver`, open **2 Setup**, press **o** to import it, choose that host's receiving
    interface with **i**, then **s** to join and listen. Confirm LISTENING.
 4. Press **s** on the sender. The sender reports send progress but explicitly
    cannot report receiver health. The receiver has the green/red sequence panel.
@@ -85,7 +85,7 @@ Open a custom sender TUI from your Mac:
 ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-tx mcast-rs --sender'
 ```
 
-Choose eth0, configure, and press **e**. In another SSH terminal, copy the exported
+Open **2 Setup**, choose eth0, configure, and press **e**. In another SSH terminal, copy the exported
 session between the host-mounted lab directories, then open the receiver:
 
 ```sh
@@ -94,7 +94,7 @@ cp lab-state/tx/session.json lab-state/rx/session.json
 docker exec -it mcast-rs-rx mcast-rs --receiver
 ```
 
-On the receiver press **o**, select eth0, and **s**. Then press **s** in the
+On the receiver open **2 Setup**, press **o**, select eth0, and **s**. Then press **s** in the
 sender TUI. Both TUIs save their runs independently under their mounted `/work`.
 
 Inspect or remove only this lab:

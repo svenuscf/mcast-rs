@@ -62,7 +62,11 @@ qualification, and finalization status. Stream rows lead to a stream editor or
 live detail; receiver rows lead to evidence and events. A failure filter makes
 one affected receiver discoverable among a thousand.
 
-Proposed views are Overview, Streams, Receivers, Events, and Results. Stream
+The prototype separates Live, Setup, Details, and Help, with persistent role
+headings and role-specific metrics and controls. Live hides configuration and
+diagnostic internals so the retained reception-health color is easy to inspect.
+It is verified at 80×24. Broader planned views are Streams, Receivers, Events,
+and Results. Stream
 configuration uses forms and contextual help. Running profiles are read-only;
 an operator can clone a profile for the next run. A bounded header inspector
 provides packet identity samples without rendering every received packet.

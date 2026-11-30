@@ -195,6 +195,10 @@ not imply they already exist.
 - **UI-10:** Play (▶), pause (Ⅱ), stop (■), and reset (↺) controls MUST have text
   labels and keyboard shortcuts. Transport state MUST be separate from the
   retained green/red reception-health state.
+- **UI-11:** Sender and receiver roles MUST be distinguishable by a persistent
+  heading and text, with color as an additional cue. Live MUST show only
+  role-relevant metrics and controls, with setup and diagnostic details in
+  separate views. Primary health, progress, and controls MUST fit at 80×24.
 
 ## 8. Verdicts and retained evidence
 

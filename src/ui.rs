@@ -2,10 +2,7 @@ use anyhow::{Result, bail};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    layout::{Constraint, Layout},
-    style::{Color, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    style::Color,
 };
 use std::{
     fs,
@@ -19,6 +16,17 @@ use crate::{
     engine::{self, Manifest, Snapshot},
     profile::{self, Profile, Role, Session},
 };
+
+mod render;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum View {
+    #[default]
+    Live,
+    Setup,
+    Details,
+    Help,
+}
 
 const FIELDS: [&str; 8] = [
     "Multicast group",
@@ -85,13 +93,26 @@ pub struct App {
     previous: Option<Snapshot>,
     tx_pps: f64,
     rx_pps: f64,
+    view: View,
+    detail_scroll: u16,
 }
 
 impl App {
     pub fn new(profile: Profile) -> Result<Self> {
-        Ok(Self { profile, interfaces: profile::interfaces()?, selected: 0, editing: None,
-            run_dir: None, snapshot: None, previous: None, tx_pps: 0., rx_pps: 0.,
-            message: "Choose interface explicitly. Enter edits a field; i cycles interface. No traffic until s.".into() })
+        Ok(Self {
+            profile,
+            interfaces: profile::interfaces()?,
+            selected: 0,
+            editing: None,
+            run_dir: None,
+            snapshot: None,
+            previous: None,
+            tx_pps: 0.,
+            rx_pps: 0.,
+            view: View::Live,
+            detail_scroll: 0,
+            message: "Ready. Use 2 Setup to configure.".into(),
+        })
     }
 
     pub fn attach(&mut self, dir: PathBuf) -> Result<()> {
@@ -121,6 +142,17 @@ impl App {
             6 => self.profile.packets.to_string(),
             _ => self.profile.drain_ms.to_string(),
         }
+    }
+
+    fn select_field(&mut self, forward: bool) {
+        let fields: &[usize] = if self.profile.role == Role::Receiver {
+            &[2]
+        } else {
+            &[0, 1, 2, 3, 4, 5, 6, 7]
+        };
+        let current = fields.iter().position(|f| *f == self.selected).unwrap_or(0);
+        self.selected =
+            fields[(current + if forward { 1 } else { fields.len() - 1 }) % fields.len()];
     }
 
     fn apply_edit(&mut self, value: &str) -> Result<()> {
@@ -194,11 +226,13 @@ impl App {
         self.previous = None;
         self.tx_pps = 0.;
         self.rx_pps = 0.;
+        self.view = View::Live;
         self.message = match self.profile.role {
-            Role::Receiver => "Receiver listening; sender may pause without resetting sequence. f finalizes after sender is done; x aborts.",
-            Role::Sender => "Sender started; p pauses/resumes, x stops, q detaches. Observe delivery health on receiver.",
-            Role::Local => "Local worker started; p pauses/resumes, x stops, q detaches. Health stays latched for this run.",
-        }.into();
+            Role::Receiver => "Listening. Start the sender when ready.",
+            Role::Sender => "Sending. Delivery health is shown on the receiver.",
+            Role::Local => "Running. Reception health stays latched for this run.",
+        }
+        .into();
         Ok(())
     }
 
@@ -213,7 +247,7 @@ impl App {
             Path::new("session.json"),
             self.profile.session.as_ref().unwrap(),
         )?;
-        self.message = "Exported session.json; copy it to receivers and load with o. Start receivers before sender.".into();
+        self.message = "Saved session.json. Copy to receivers; start receivers first.".into();
         Ok(())
     }
 
@@ -221,7 +255,8 @@ impl App {
         let s: Session = engine::read_json(Path::new("session.json"))?;
         s.apply(&mut self.profile);
         self.profile.role = Role::Receiver;
-        self.message = "Loaded receiver session; choose THIS host's interface with i, then s to listen. f finalizes after sender is done.".into();
+        self.selected = 2;
+        self.message = "Session loaded. Choose this host's interface, then s to listen.".into();
         Ok(())
     }
 
@@ -304,72 +339,152 @@ impl App {
             }
             let action: Result<()> = (|| {
                 match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1) % FIELDS.len(),
-                    KeyCode::Up | KeyCode::BackTab => self.selected = (self.selected + FIELDS.len() - 1) % FIELDS.len(),
-                    KeyCode::Enter if !self.active() => {
-                        if self.selected == 2 { self.cycle_interface(); }
-                        else { self.editing = Some(self.value(self.selected)); }
+                    KeyCode::Char('q') => return Ok(()),
+                    KeyCode::Esc | KeyCode::Char('1') => self.view = View::Live,
+                    KeyCode::Char('2') => {
+                        self.view = View::Setup;
+                        if self.profile.role == Role::Receiver {
+                            self.selected = 2;
+                        }
                     }
-                    KeyCode::Char('i') if !self.active() => self.cycle_interface(),
-                    KeyCode::Char('m') if !self.active() => {
-                        self.profile.role = match self.profile.role { Role::Local => Role::Sender, Role::Sender => Role::Receiver, Role::Receiver => Role::Local };
-                        self.message = format!("Role: {:?}. e exports a sender session; o loads a receiver session.", self.profile.role);
+                    KeyCode::Char('3') => self.view = View::Details,
+                    KeyCode::Char('?') => {
+                        self.view = if self.view == View::Help {
+                            View::Live
+                        } else {
+                            View::Help
+                        }
                     }
-                    KeyCode::Char('e') if !self.active() => self.export_session()?,
-                    KeyCode::Char('o') if !self.active() => self.import_session()?,
+                    KeyCode::Down | KeyCode::Tab if self.view == View::Setup => {
+                        self.select_field(true)
+                    }
+                    KeyCode::Up | KeyCode::BackTab if self.view == View::Setup => {
+                        self.select_field(false)
+                    }
+                    KeyCode::Down | KeyCode::PageDown if self.view == View::Details => {
+                        self.detail_scroll = self.detail_scroll.saturating_add(1).min(30)
+                    }
+                    KeyCode::Up | KeyCode::PageUp if self.view == View::Details => {
+                        self.detail_scroll = self.detail_scroll.saturating_sub(1)
+                    }
+                    KeyCode::Enter if self.view == View::Live => {
+                        self.view = View::Setup;
+                        if self.profile.role == Role::Receiver {
+                            self.selected = 2;
+                        }
+                    }
+                    KeyCode::Enter if self.view == View::Setup && !self.active() => {
+                        if self.profile.role == Role::Receiver || self.selected == 2 {
+                            self.cycle_interface();
+                        } else {
+                            self.editing = Some(self.value(self.selected));
+                        }
+                    }
+                    KeyCode::Char('i') if self.view == View::Setup && !self.active() => {
+                        self.cycle_interface()
+                    }
+                    KeyCode::Char('m') if self.view == View::Setup && !self.active() => {
+                        self.profile.role = match self.profile.role {
+                            Role::Local => Role::Sender,
+                            Role::Sender => Role::Receiver,
+                            Role::Receiver => Role::Local,
+                        };
+                        self.message = format!(
+                            "Role: {:?}. e exports a sender session; o loads a receiver session.",
+                            self.profile.role
+                        );
+                        if self.profile.role == Role::Receiver {
+                            self.selected = 2;
+                        }
+                    }
+                    KeyCode::Char('e')
+                        if self.view == View::Setup
+                            && self.profile.role != Role::Receiver
+                            && !self.active() =>
+                    {
+                        self.export_session()?
+                    }
+                    KeyCode::Char('o')
+                        if self.view == View::Setup
+                            && self.profile.role != Role::Sender
+                            && !self.active() =>
+                    {
+                        self.import_session()?
+                    }
                     KeyCode::Char('s') if !self.active() => self.start()?,
                     KeyCode::Char('r') if self.profile.role != Role::Local => {
                         self.message = "Network reset needs a fresh shared session: stop, e export on sender, o load on receivers. Local reset is unchanged.".into();
                     }
                     KeyCode::Char('r') if !self.active() => self.start()?,
                     KeyCode::Char('r') if self.active() => {
-                        if let Some(dir) = &self.run_dir { fs::write(dir.join("RESET"), b"operator reset\n")?; }
+                        if let Some(dir) = &self.run_dir {
+                            fs::write(dir.join("RESET"), b"operator reset\n")?;
+                        }
                         self.message = "Reset requested: restarting at sequence 1 with a new run ID; old evidence retained".into();
                     }
-                    KeyCode::Char('s') if self.run_dir.as_ref().is_some_and(|d| d.join("PAUSE").exists()) => {
-                        if let Some(dir) = &self.run_dir { fs::remove_file(dir.join("PAUSE"))?; }
-                        self.message = "Resume requested; sequence and health history continue".into();
+                    KeyCode::Char('s')
+                        if self
+                            .run_dir
+                            .as_ref()
+                            .is_some_and(|d| d.join("PAUSE").exists()) =>
+                    {
+                        if let Some(dir) = &self.run_dir {
+                            fs::remove_file(dir.join("PAUSE"))?;
+                        }
+                        self.message = "Resuming. Sequence history retained.".into();
                     }
-                    KeyCode::Char('p') | KeyCode::Char(' ') if self.profile.role != Role::Receiver && self.active() && self.snapshot.as_ref().is_none_or(|s| matches!(s.state.as_str(), "PREFLIGHT" | "RUNNING" | "PAUSED")) => {
+                    KeyCode::Char('p') | KeyCode::Char(' ')
+                        if self.profile.role != Role::Receiver
+                            && self.active()
+                            && self.snapshot.as_ref().is_none_or(|s| {
+                                matches!(s.state.as_str(), "PREFLIGHT" | "RUNNING" | "PAUSED")
+                            }) =>
+                    {
                         if let Some(dir) = &self.run_dir {
                             let marker = dir.join("PAUSE");
                             if marker.exists() {
                                 fs::remove_file(marker)?;
-                                self.message = "Resume requested; next sequence continues, no catch-up burst".into();
+                                self.message = "Resuming. Sequence history retained.".into();
                             } else {
                                 fs::write(marker, b"operator pause\n")?;
-                                self.message = "Pause requested; receiver keeps listening, health stays unchanged".into();
+                                self.message = "Pausing. Sequence history retained.".into();
                             }
                         }
                     }
-                    KeyCode::Char('v') => {
+                    KeyCode::Char('v') if self.view == View::Setup => {
                         self.profile.validate_host()?;
-                        self.message = "Profile valid. ASM; IGMP system default/unverified; assumes path MTU >=1500. Not a timing qualification.".into();
+                        self.message = "Profile valid. See Details for measurement scope.".into();
                     }
-                    KeyCode::Char('w') => {
+                    KeyCode::Char('w') if self.view == View::Setup => {
                         engine::write_json(Path::new("profile.json"), &self.profile)?;
                         self.message = "Saved profile.json".into();
                     }
-                    KeyCode::Char('l') if !self.active() => {
+                    KeyCode::Char('l') if self.view == View::Setup && !self.active() => {
                         let p: Profile = engine::read_json(Path::new("profile.json"))?;
-                        p.validate_host()?; self.profile = p;
+                        p.validate_host()?;
+                        self.profile = p;
                         self.message = "Loaded profile.json".into();
                     }
                     KeyCode::Char('x') if self.active() => {
-                        if let Some(dir) = &self.run_dir { fs::write(dir.join("STOP"), b"operator abort\n")?; }
+                        if let Some(dir) = &self.run_dir {
+                            fs::write(dir.join("STOP"), b"operator abort\n")?;
+                        }
                         self.message = "Abort requested; preserving partial results".into();
                     }
                     KeyCode::Char('f') if self.profile.role == Role::Receiver && self.active() => {
-                        if let Some(dir) = &self.run_dir { fs::write(dir.join("FINISH"), b"operator confirmed sender completed\n")?; }
+                        if let Some(dir) = &self.run_dir {
+                            fs::write(
+                                dir.join("FINISH"),
+                                b"operator confirmed sender completed\n",
+                            )?;
+                        }
                         self.message = "Finalizing receiver after drain; missing first/last/all packets count as loss. Use only after sender completed.".into();
                     }
-                    KeyCode::Char('?') => self.message = "m role; e export sender session.json; o import receiver session; s start; p pause sender; f finalize receiver; x stop; r local reset; q detach.".into(),
-                    _ => {},
+                    _ => {}
                 }
                 Ok(())
             })();
-            if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
+            if key.code == KeyCode::Char('q') {
                 return Ok(());
             }
             if let Err(e) = action {
@@ -379,138 +494,7 @@ impl App {
     }
 
     pub fn draw(&self, f: &mut Frame) {
-        let rows = Layout::vertical([
-            Constraint::Length(4),
-            Constraint::Min(10),
-            Constraint::Length(5),
-        ])
-        .split(f.area());
-        f.render_widget(Paragraph::new(format!("mcast-rs  /  multicast delivery instrument  /  role: {:?}\n▶ [s] Start / Resume    Ⅱ [p] Pause sender    ■ [x] Stop    [f] Finalize RX    [q] Detach\n[m] Role  [e] Export session  [o] Import session  [r] Local reset • Timing UNQUALIFIED", self.profile.role))
-            .style(Style::default().fg(Color::Cyan)), rows[0]);
-        let columns = Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)])
-            .split(rows[1]);
-        let mut fields = Vec::new();
-        for (i, label) in FIELDS.iter().enumerate() {
-            let value = if i == self.selected {
-                self.editing.clone().unwrap_or_else(|| self.value(i))
-            } else {
-                self.value(i)
-            };
-            let mark = if i == self.selected { ">" } else { " " };
-            let style = if i == self.selected {
-                Style::default().fg(Color::Yellow)
-            } else {
-                Style::default()
-            };
-            fields.push(Line::from(Span::styled(
-                format!("{mark} {label}: {value}"),
-                style,
-            )));
-        }
-        fields.extend([
-            Line::from(""),
-            Line::from("IPv4 UDP / ASM / IGMP: system default, unverified"),
-            Line::from("PIM: external network prerequisite"),
-            Line::from(format!(
-                "Session: {}",
-                self.profile
-                    .session
-                    .as_ref()
-                    .map_or("local".into(), |s| s.run_id.to_string())
-            )),
-            Line::from(format!(
-                "Expected sender: {}",
-                self.profile
-                    .session
-                    .as_ref()
-                    .map_or(self.profile.source, |s| s.sender_source)
-            )),
-            Line::from(format!(
-                "Estimated duration: {:.1}s + drain",
-                self.profile.packets as f64 / self.profile.pps.max(1) as f64
-            )),
-            Line::from("Payload includes 40-byte test header; MTU assumption: 1500"),
-            Line::from(if self.active() {
-                "LOCKED during run"
-            } else {
-                "Enter edits • i selects interface • s starts traffic"
-            }),
-        ]);
-        f.render_widget(
-            Paragraph::new(fields)
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(" Stream configuration "),
-                )
-                .wrap(Wrap { trim: false }),
-            columns[0],
-        );
-        let stats = if let Some(s) = &self.snapshot {
-            let stale = !s.finished() && engine::now_ms().saturating_sub(s.updated_unix_ms) > 3000;
-            format!(
-                "{}\n{}\nState: {}{}\nRun: {}\nElapsed: {:.1}s / pauses: {}\n{}\n\nSent: {} / {}\nUnique received: {}\nLive TX / RX: {:.1} / {:.1} PPS\nProvisional gaps: {}\nFirst gap sequence (latched): {:?}\nDuplicates / reordered: {} / {}\nMalformed / foreign / invalid seq: {} / {} / {}\nMax sender deadline lateness: {} us\n\nDelivery: {}\nTiming: {}\nOverall: {}\nMissing ranges (first 8): {:?}\n{}\nEvidence: {}",
-                transport(s),
-                health(s).0,
-                s.state,
-                if stale {
-                    " — STALE WORKER; evidence incomplete"
-                } else {
-                    ""
-                },
-                s.run_id,
-                s.elapsed_secs,
-                s.pause_count,
-                if s.role == Role::Sender {
-                    "Remote receiver delivery not observed"
-                } else {
-                    "Local receiver: 1 expected"
-                },
-                s.sent,
-                s.expected_packets,
-                s.counters.unique,
-                self.tx_pps,
-                self.rx_pps,
-                s.provisional_gaps,
-                s.first_gap_sequence,
-                s.counters.duplicates,
-                s.counters.reordered,
-                s.malformed,
-                s.foreign,
-                s.counters.invalid_sequence,
-                s.max_send_lateness_us,
-                s.delivery,
-                s.timing,
-                s.overall,
-                &s.missing_ranges[..s.missing_ranges.len().min(8)],
-                s.errors.join("\n"),
-                self.run_dir
-                    .as_ref()
-                    .map_or(String::new(), |p| p.display().to_string())
-            )
-        } else {
-            format!(
-                "No active run.\nRole: {:?}\n\nChoose this host's interface with i.\nSender: e exports session.json.\nReceiver: o imports session.json; s listens.\nStart receiver before starting sender.\n\nLocal mode receives its own multicast.\nNetwork roles use separate endpoints.\nTiming remains UNQUALIFIED.\n\nResults are saved automatically under runs/.",
-                self.profile.role
-            )
-        };
-        let panel_style = self.snapshot.as_ref().map_or(Style::default(), |s| {
-            let (_, fg, bg) = health(s);
-            Style::default().fg(fg).bg(bg)
-        });
-        f.render_widget(
-            Paragraph::new(stats)
-                .style(panel_style)
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(" Live delivery / results "),
-                )
-                .wrap(Wrap { trim: false }),
-            columns[1],
-        );
-        f.render_widget(Paragraph::new(format!("{}\n↑/↓ select  Enter edit  i interface  m role  e/o session  s start  p pause  x stop  f finalize RX  r local reset  ? help", self.message))
-            .block(Block::default().borders(Borders::ALL).title(" Operator ")).wrap(Wrap { trim: false }), rows[2]);
+        render::draw(self, f);
     }
 }
 
@@ -599,7 +583,7 @@ mod tests {
     fn draws_configuration_and_honest_measurement_labels() {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
-        let app = App::new(Profile::default()).unwrap();
+        let mut app = App::new(Profile::default()).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let text: String = terminal
             .backend()
@@ -608,8 +592,65 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        assert!(text.contains("Timing UNQUALIFIED"));
-        assert!(text.contains("Multicast group"));
+        assert!(text.contains("Timing unqualified"));
         assert!(text.contains("No active run"));
+        assert!(!text.contains("Max send lateness"));
+        assert!(!text.contains("Session:"));
+        app.view = View::Setup;
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Multicast group"));
+    }
+
+    #[test]
+    fn live_views_are_role_specific_and_fit_a_standard_terminal() {
+        for role in [Role::Sender, Role::Receiver] {
+            let mut app = App::new(Profile {
+                role,
+                ..Profile::default()
+            })
+            .unwrap();
+            let mut s = received();
+            s.role = role;
+            s.state = if role == Role::Sender {
+                "RUNNING"
+            } else {
+                "LISTENING"
+            }
+            .into();
+            s.sent = 123;
+            app.snapshot = Some(s);
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            if role == Role::Sender {
+                assert!(text.contains("SENDER  →  MULTICAST"));
+                assert!(text.contains("packets sent"));
+                assert!(!text.contains("packets received"));
+                assert!(!text.contains("f Finish"));
+            } else {
+                assert!(text.contains("RECEIVER  ←  MULTICAST"));
+                assert!(text.contains("NO GAPS OBSERVED"));
+                assert!(text.contains("packets received"));
+                assert!(!text.contains("packets sent"));
+                assert!(!text.contains("p Pause"));
+            }
+            assert!(text.contains("3 Details"));
+            assert!(text.contains("q Detach"));
+            assert!(!text.contains("Missing ranges"));
+        }
     }
 }

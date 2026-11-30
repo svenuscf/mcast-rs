@@ -26,9 +26,14 @@ Install a current stable [Rust toolchain](https://rust-lang.org/install), then:
 cargo run --locked
 ```
 
-In the TUI, press **i** to select an interface/address explicitly. Use the arrow
+The TUI opens in **1 Live**, with a prominent SENDER or RECEIVER heading and only
+the counters and controls relevant to that role. **2 Setup** contains editable
+parameters; **3 Details** contains protocol status, full counters and saved-run
+information; **? Help** explains controls. The default view fits an 80×24 terminal.
+
+In Setup, press **i** to select an interface/address explicitly. Use the arrow
 keys to select a field and **Enter** to edit it. Press **v** to validate and **s**
-to start. No multicast traffic is generated until you start a run. Choosing a
+to start and return to Live. No multicast traffic is generated until you start a run. Choosing a
 physical interface sends real multicast onto that network; choose loopback for
 a host-only check.
 
@@ -40,7 +45,7 @@ a host-only check.
   follows the new run automatically, including after detaching and reattaching.
 - **q / Ctrl-C:** detach the TUI; the separate worker continues the finite run.
 - **w / l:** save/load `profile.json` in the current directory.
-- **?:** show controls.
+- **1 / 2 / 3 / ?:** Live / Setup / Details / Help. Esc returns to Live.
 
 The prototype supports one finite IPv4 ASM stream in Local, Sender, or Receiver
 mode. Local mode uses one same-host receiver with multicast loopback enabled;
@@ -89,7 +94,7 @@ available, and attaching to its directory follows the successor. The original
 worker log continues to cover resets made by that worker.
 
 For separate endpoints, see [the network lab guide](docs/NETWORK-LAB.md). In the
-TUI, **m** cycles roles, **e** exports a sender session, **o** imports it on a
+Setup view, **m** cycles roles, **e** exports a sender session, **o** imports it on a
 receiver, and **f** finalizes a receiver after the sender has finished. Network
 reset currently requires a fresh session exchange; one-key reset is Local only.
 

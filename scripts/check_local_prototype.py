@@ -94,7 +94,9 @@ def main():
     before = set((ROOT / "runs").glob("*/manifest.json"))
     pid, fd = open_ui("--profile", profile_path)
     output = drain(fd)
-    assert b"UNQUALIFIED" in output, output[-2000:]
+    assert b"unqualified" in output, output[-2000:]
+    os.write(fd, b"2")
+    drain(fd, 0.2)
     # Edit PPS through the form, not just through JSON.
     os.write(fd, b"\x1b[B" * 5)
     drain(fd, 0.2)
@@ -127,7 +129,7 @@ def main():
     assert result["pause_count"] == 1 and result["first_gap_sequence"] is None, result
     pid, fd = open_ui("--attach", run_dir)
     output = drain(fd)
-    assert b"FINALIZED" in output and b"COMPLETE" in output, output[-2000:]
+    assert b"COMPLETE" in output, output[-2000:]
     close_ui(pid, fd)
     print("PASS: TUI edit, multicast, pause/detach/reattach/resume, no sequence gaps")
 
@@ -154,7 +156,7 @@ def main():
     assert new_result["first_gap_sequence"] is None and new_result["pause_count"] == 0, new_result
     pid, fd = open_ui("--attach", reset_dir)
     output = drain(fd)
-    assert b"FINALIZED" in output and b"COMPLETE" in output, output[-2000:]
+    assert b"COMPLETE" in output, output[-2000:]
     close_ui(pid, fd)
     print("PASS: reset restarts at sequence 1 with a new run ID while retaining old evidence")
 
