@@ -1,9 +1,10 @@
 # Delivery plan and open decisions
 
-No application implementation begins as part of this documentation milestone.
+The initial documentation milestone is committed. Stage 1 now has a local
+diagnostic prototype; it does not complete the qualified Linux measurement plan.
 Each later stage must retain a usable small-test workflow.
 
-## Stage 0 — Requirements and intent (current)
+## Stage 0 — Requirements and intent (initial baseline committed)
 
 - Initialize an independent local Git repository.
 - Document the historical customer requirement and exact acceptance semantics.
@@ -12,7 +13,19 @@ Each later stage must retain a usable small-test workflow.
 
 Exit: owner agrees on scope and the first implementation slice.
 
-## Stage 1 — Local measurement core and usable TUI
+## Stage 1 — Local measurement core and usable TUI (in progress)
+
+Implemented: a versioned header and finite ASM profile, exact sequence bitmap,
+real UDP sender/receiver, editable Ratatui interface, detached local worker,
+live JSON snapshots, final delivery evidence, and loopback/PTY lifecycle checks.
+The initial host verification is macOS on Apple Silicon. The implementation uses
+portable socket APIs; Linux behavior has not yet been verified in this checkout.
+Timing and IGMP verification are explicitly unavailable. Missing ranges preserve
+sequence presence by complement; there is no timestamp evidence yet.
+
+Still required to complete this stage: Linux verification, kernel timestamp
+capture/evidence, configurable pacing qualification, instrument drop diagnostics,
+and broader receive/persistence fault testing. See README.md for prototype limits.
 
 - Define the versioned test header and finite-run profile schema.
 - Implement a Linux sender and receiver with exact sequence accounting.

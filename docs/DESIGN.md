@@ -1,11 +1,12 @@
 # Proposed design direction
 
-This is a design proposal, not an implemented architecture or dependency lock.
-Normative acceptance behavior is in REQUIREMENTS.md.
+This describes the full intended architecture. A smaller local diagnostic slice
+is implemented; README.md documents its limits. Normative full-system acceptance
+behavior is in REQUIREMENTS.md, and actual dependencies are locked in Cargo.lock.
 
 ## Rust components
 
-Use one repository with a Rust workspace when coding starts. Separate protocol
+Use one repository with a Rust workspace. Separate protocol
 encoding and reconciliation from OS-specific measurement and presentation:
 
 - Core: profile validation, identities, sequence tracking, evidence schema, and

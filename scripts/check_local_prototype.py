@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Exercise the real terminal UI and detached multicast worker on IPv4 loopback.
+
+Run `cargo build --locked` first, then `python3 scripts/check_local_prototype.py`.
+Requires a Unix PTY and local UDP permissions. Artifacts remain under runs/.
+This checks local lifecycle behavior, not distributed timing or performance.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import socket
+import struct
+import subprocess
+import termios
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "target/debug/mcast-rs"
+
+
+def wait_for(predicate, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("Timed out waiting for prototype state")
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def open_ui(*args):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(ROOT)
+        os.environ["TERM"] = "xterm-256color"
+        os.execv(str(BIN), [str(BIN), *map(str, args)])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
+    return pid, fd
+
+
+def drain(fd, duration=0.5):
+    output = bytearray()
+    end = time.monotonic() + duration
+    while time.monotonic() < end:
+        if select.select([fd], [], [], 0.05)[0]:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            output.extend(data)
+            if b"\x1b[6n" in data:
+                os.write(fd, b"\x1b[1;1R")
+    return bytes(output)
+
+
+def close_ui(pid, fd):
+    os.write(fd, b"q")
+    drain(fd)
+    wait_for(lambda: os.waitpid(pid, os.WNOHANG)[0])
+    os.close(fd)
+
+
+def main():
+    interfaces = subprocess.check_output([BIN, "--interfaces"], text=True).splitlines()
+    loopback = next(line.split("\t")[0] for line in interfaces if line.endswith("\t127.0.0.1"))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    test_dir = ROOT / "runs" / f"lifecycle-{uuid.uuid4()}"
+    test_dir.mkdir(parents=True)
+    profile = dict(schema_version=1, group="239.255.42.99", port=port,
+                   interface=loopback, source="127.0.0.1", ttl=1,
+                   payload_bytes=256, pps=100, packets=400, drain_ms=500)
+    profile_path = test_dir / "profile.json"
+    profile_path.write_text(json.dumps(profile))
+    before = set((ROOT / "runs").glob("*/manifest.json"))
+    pid, fd = open_ui("--profile", profile_path)
+    output = drain(fd)
+    assert b"UNQUALIFIED" in output, output[-2000:]
+    # Edit PPS through the form, not just through JSON.
+    os.write(fd, b"\x1b[B" * 5)
+    drain(fd, 0.2)
+    os.write(fd, b"\r")
+    drain(fd, 0.2)
+    os.write(fd, b"\x7f" * 3 + b"200\r")
+    drain(fd, 0.2)
+    os.write(fd, b"s")
+    manifest_path = wait_for(lambda: next(iter(set((ROOT / "runs").glob("*/manifest.json")) - before), None))
+    run_dir = manifest_path.parent
+    assert read_json(manifest_path)["profile"]["pps"] == 200
+    wait_for(lambda: (s := read_json(run_dir / "snapshot.json")) and s["sent"] > 0)
+    drain(fd)
+    close_ui(pid, fd)
+    result = wait_for(lambda: read_json(run_dir / "result.json"))
+    assert result["sent"] == 400 and result["counters"]["unique"] == 400, result
+    assert result["delivery"] == "COMPLETE" and result["overall"] == "INCONCLUSIVE", result
+    pid, fd = open_ui("--attach", run_dir)
+    output = drain(fd)
+    assert b"FINALIZED" in output and b"COMPLETE" in output, output[-2000:]
+    close_ui(pid, fd)
+    print("PASS: TUI field edit, real multicast, detach, completion, and reattach")
+
+    # Abort a separate, longer run; it must preserve partial results.
+    profile["packets"] = 10000
+    profile_path.write_text(json.dumps(profile))
+    abort_dir = test_dir / "aborted"
+    child = subprocess.Popen([BIN, "--headless", profile_path, abort_dir], stdout=subprocess.DEVNULL)
+    try:
+        wait_for(lambda: (s := read_json(abort_dir / "snapshot.json")) and s["sent"] > 0)
+        (abort_dir / "STOP").write_text("lifecycle check\n")
+        child.wait(timeout=5)
+        result = read_json(abort_dir / "result.json")
+        assert result["state"] == "ABORTED" and result["overall"] == "ABORTED", result
+        assert result["sent"] < profile["packets"] and result["missing_ranges"], result
+    finally:
+        if child.poll() is None:
+            child.send_signal(signal.SIGTERM)
+            child.wait(timeout=5)
+    print("PASS: explicit abort retains partial evidence and never reports PASS")
+    print(f"Evidence: {test_dir.relative_to(ROOT)}, {run_dir.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

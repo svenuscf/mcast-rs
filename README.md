@@ -3,8 +3,9 @@
 A Rust multicast test instrument with an interactive terminal UI, continuing
 [Chun Fung Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
 
-**Status: requirements draft. No application code exists yet.** The project name
-is provisional. This repository was initialized on 1 December 2026.
+**Status: first local diagnostic prototype.** The project name is provisional.
+This repository was initialized on 1 December 2026. Distributed acceptance and
+qualified timing are still planned work.
 
 ## Why this exists
 
@@ -17,7 +18,64 @@ traffic, measure what actually arrives, and make every failure visible. The
 historical requirement motivates this project; it is not a claim that the Java
 implementation measured cross-receiver timing.
 
-## Planned operator experience
+## Try the prototype
+
+Install a current stable [Rust toolchain](https://rust-lang.org/install), then:
+
+```sh
+cargo run --locked
+```
+
+In the TUI, press **i** to select an interface/address explicitly. Use the arrow
+keys to select a field and **Enter** to edit it. Press **v** to validate and **s**
+to start. No multicast traffic is generated until you start a run. Choosing a
+physical interface sends real multicast onto that network; choose loopback for
+a host-only check.
+
+- **x:** abort and preserve partial results.
+- **q / Ctrl-C:** detach the TUI; the separate worker continues the finite run.
+- **w / l:** save/load `profile.json` in the current directory.
+- **?:** show controls.
+
+The prototype supports one finite IPv4 ASM stream and one same-host receiver,
+with local multicast loopback enabled. It provides exact unique/duplicate and
+reordering counts, provisional gaps, live PPS, missing sequence ranges, and
+automatic JSON evidence under `runs/`. Configuration is locked during a run.
+The receiver deliberately uses an exclusive UDP port; a port conflict is an
+explicit error. The TUI currently assumes a reasonably sized terminal; a small
+terminal may clip detail.
+
+List interfaces or run the host-only 100-packet smoke check:
+
+```sh
+cargo run --locked -- --interfaces
+cargo run --locked -- --smoke
+```
+
+Reopen a live run or its completed result using the directory displayed by the UI:
+
+```sh
+cargo run --locked -- --attach runs/RUN_ID
+```
+
+A saved profile can also be opened with `--profile profile.json`, or executed
+synchronously with `--headless profile.json runs/NEW_DIRECTORY`. Headless mode
+is useful for checks; normal operation uses the TUI. Run directories contain a
+frozen `manifest.json`, atomically published `snapshot.json`, and final
+`result.json`. UI-started runs also retain `worker.log`. Artifacts are ignored by
+Git. A stale snapshot indicates an unavailable worker and is never a pass.
+
+**Limits:** timing is always UNQUALIFIED. Complete local delivery produces
+overall INCONCLUSIVE, never acceptance PASS. This prototype does not implement
+SSM, verified IGMP versions, PIM validation, kernel/hardware arrival timestamps,
+warm-up qualification, continuous traffic, multiple streams, or remote agents.
+IGMP is the host's system default and unverified. Packet payloads are capped at
+1472 bytes under a declared 1500-byte path-MTU assumption; path MTU is not probed.
+Rates are best effort, with bounded late-send behavior and no catch-up burst.
+No throughput envelope has been qualified. Live counters and saved evidence are
+local diagnostics, not proof of routed multicast or the original customer target.
+
+## Intended full operator experience
 
 Open a terminal UI, define streams, select interfaces and receiver memberships,
 check readiness, and start a finite acceptance run or a continuous diagnostic run.
@@ -54,11 +112,12 @@ and an operator-aborted run. A green traffic indicator is never a final pass.
 
 ## Scope and platform
 
-Linux is the proposed first measurement platform because it exposes multicast
-membership, kernel receive timestamps, and optional NIC hardware timestamps.
-Rust is the implementation language; Ratatui/Crossterm are proposed TUI
-dependencies, subject to an implementation decision. No dependency versions have
-been selected or benchmark results established.
+Linux is the intended qualified measurement platform because it exposes kernel
+receive timestamps and optional NIC hardware timestamps. The local diagnostic
+prototype also runs on macOS. Rust is the implementation language, using
+Ratatui/Crossterm, socket2, and explicit interface/address selection. Dependency
+versions are retained in Cargo.lock. Rust 1.88 is the declared minimum; the
+initial checks used Rust 1.100.1 on an Apple Silicon Mac, not an MSRV test.
 
 Initial scope includes IPv4, ASM and SSM memberships, finite and continuous
 streams, multiple streams, live statistics, exact loss accounting, and saved
@@ -72,12 +131,25 @@ implemented by this application. IGMP behavior is mediated by the host kernel.
 - [Design direction](docs/DESIGN.md): proposed Rust architecture and TUI workflow.
 - [Delivery plan](docs/ROADMAP.md): staged implementation and unresolved choices.
 - [Technical references](docs/REFERENCES.md): primary sources behind the draft.
+- [Prototype protocol](docs/PROTOCOL.md): wire format and current evidence scope.
 
-There are no build, installation, or executable commands yet. The next step is
-reviewing these documents, followed by a small, testable measurement core.
+## Verification
+
+```sh
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+python3 scripts/check_local_prototype.py
+```
+
+The Python lifecycle check uses a real Unix PTY and real loopback multicast to
+edit a TUI field, start traffic, detach, reattach, and abort. It requires local
+UDP permissions. Unit tests cover malformed headers, profile rejection, sequence
+boundaries, duplicates, reordering, and loss at either end of a stream.
 
 ## Provenance and licensing
 
-The historical program is credited above. This repository currently contains
-new project documentation and does not copy the Java source. Licensing for new
+The historical program is credited above. This repository contains newly written
+Rust code and documentation and does not copy the Java source. Licensing for new
 work is an open owner decision; no license is assumed for the historical code.
