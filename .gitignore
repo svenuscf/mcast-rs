@@ -3,3 +3,6 @@
 /artifacts/
 /runs/
 /profile.json
+/session.json
+/lab-state/
+__pycache__/

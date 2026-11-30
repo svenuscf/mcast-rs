@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    profile::Profile,
+    profile::{Profile, Role},
     protocol::{Header, STREAM_ID},
     tracker::{Counters, Tracker},
 };
@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub pause_count: u64,
     #[serde(default)]
     pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub role: Role,
 }
 
 pub fn now_ms() -> u64 {
@@ -90,6 +92,7 @@ impl Snapshot {
             first_gap_sequence: None,
             pause_count: 0,
             stop_reason: None,
+            role: m.profile.role,
         }
     }
     pub fn finished(&self) -> bool {
@@ -118,22 +121,32 @@ struct Capture {
     error: Option<String>,
 }
 
-fn sockets(p: &Profile) -> Result<(UdpSocket, UdpSocket)> {
+fn sockets(p: &Profile) -> Result<(Option<UdpSocket>, Option<UdpSocket>)> {
     p.validate_host()?;
-    let rx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    // Deliberately exclusive: another prototype must not silently share this port.
-    rx.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, p.port).into())
-        .context("Bind receiver; select another port if it is already in use")?;
-    rx.join_multicast_v4(&p.group, &p.source)
-        .context("Join ASM group on selected interface")?;
-    rx.set_read_timeout(Some(Duration::from_millis(50)))?;
-    let tx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    tx.bind(&SocketAddrV4::new(p.source, 0).into())?;
-    tx.set_multicast_if_v4(&p.source)?;
-    tx.set_multicast_ttl_v4(p.ttl)?;
-    tx.set_multicast_loop_v4(true)?;
-    tx.set_write_timeout(Some(Duration::from_millis(100)))?;
-    Ok((rx.into(), tx.into()))
+    let rx = if p.role != Role::Sender {
+        let rx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        // Deliberately exclusive: another prototype must not silently share this port.
+        rx.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, p.port).into())
+            .context("Bind receiver; select another port if it is already in use")?;
+        rx.join_multicast_v4(&p.group, &p.source)
+            .context("Join ASM group on selected interface")?;
+        rx.set_read_timeout(Some(Duration::from_millis(50)))?;
+        Some(rx.into())
+    } else {
+        None
+    };
+    let tx = if p.role != Role::Receiver {
+        let tx = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        tx.bind(&SocketAddrV4::new(p.source, 0).into())?;
+        tx.set_multicast_if_v4(&p.source)?;
+        tx.set_multicast_ttl_v4(p.ttl)?;
+        tx.set_multicast_loop_v4(p.role == Role::Local)?;
+        tx.set_write_timeout(Some(Duration::from_millis(100)))?;
+        Some(tx.into())
+    } else {
+        None
+    };
+    Ok((rx, tx))
 }
 
 pub fn run(dir: &Path) -> Result<Snapshot> {
@@ -164,7 +177,29 @@ pub fn run(dir: &Path) -> Result<Snapshot> {
 fn run_once(dir: &Path) -> Result<Snapshot> {
     let manifest: Manifest = read_json(&dir.join("manifest.json"))?;
     anyhow::ensure!(manifest.schema_version == 1, "Unsupported manifest version");
+    if manifest.profile.role != Role::Local {
+        anyhow::ensure!(
+            manifest
+                .profile
+                .session
+                .as_ref()
+                .is_some_and(|s| s.run_id == manifest.run_id),
+            "Manifest and shared session run IDs differ"
+        );
+    }
     let mut snapshot = Snapshot::initial(&manifest);
+    snapshot.scope = match manifest.profile.role {
+        Role::Local => snapshot.scope,
+        Role::Sender => {
+            "Standalone sender; remote receiver delivery is not observed; timing unqualified".into()
+        }
+        Role::Receiver => {
+            "Standalone receiver; manually coordinated shared session; timing unqualified".into()
+        }
+    };
+    if manifest.profile.role == Role::Sender {
+        snapshot.expected_receivers = 0;
+    }
     write_json(&dir.join("snapshot.json"), &snapshot)?;
     let result = acquire(dir, &manifest, &mut snapshot);
     if let Err(e) = result {
@@ -197,110 +232,125 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
     let lateness = Arc::new(AtomicU64::new(0));
     let (done_tx, done_rx) = mpsc::channel();
     let begin = Instant::now();
+    let expected_source = if m.profile.role == Role::Local {
+        m.profile.source
+    } else {
+        m.profile.session.as_ref().unwrap().sender_source
+    };
 
     // Scoped threads are joined on every exit. Workers have bounded waits, so a
     // snapshot I/O failure can stop acquisition without orphaning packet loops.
     thread::scope(|scope| -> Result<()> {
         let rx_capture = captured.clone();
         let stop = stop_rx.clone();
-        scope.spawn(move || {
-            let mut buf = [0u8; 65_536];
-            while !stop.load(Ordering::Relaxed) {
-                match rx.recv_from(&mut buf) {
-                    Ok((n, source)) => {
-                        let header = Header::decode(&buf[..n]);
-                        let mut c = rx_capture.lock().unwrap();
-                        match header {
-                            None => c.malformed += 1,
-                            Some(h)
-                                if h.run != m.run_id
-                                    || h.stream != STREAM_ID
-                                    || source.ip() != m.profile.source =>
-                            {
-                                c.foreign += 1
+        if let Some(rx) = rx {
+            scope.spawn(move || {
+                let mut buf = [0u8; 65_536];
+                while !stop.load(Ordering::Relaxed) {
+                    match rx.recv_from(&mut buf) {
+                        Ok((n, source)) => {
+                            let header = Header::decode(&buf[..n]);
+                            let mut c = rx_capture.lock().unwrap();
+                            match header {
+                                None => c.malformed += 1,
+                                Some(h)
+                                    if h.run != m.run_id
+                                        || h.stream != STREAM_ID
+                                        || source.ip() != expected_source =>
+                                {
+                                    c.foreign += 1
+                                }
+                                Some(_) if n != m.profile.payload_bytes => c.malformed += 1,
+                                Some(h) => c.tracker.observe(h.sequence),
                             }
-                            Some(_) if n != m.profile.payload_bytes => c.malformed += 1,
-                            Some(h) => c.tracker.observe(h.sequence),
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ErrorKind::WouldBlock
+                                    | ErrorKind::TimedOut
+                                    | ErrorKind::Interrupted
+                            ) => {}
+                        Err(e) => {
+                            rx_capture.lock().unwrap().error = Some(e.to_string());
+                            break;
                         }
                     }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                        ) => {}
-                    Err(e) => {
-                        rx_capture.lock().unwrap().error = Some(e.to_string());
-                        break;
-                    }
                 }
-            }
-        });
+            });
+        }
         let stop = stop_tx.clone();
         let sent_count = sent.clone();
         let late = lateness.clone();
         let pause = pause_tx.clone();
         let paused = paused_ack.clone();
-        scope.spawn(move || {
-            let mut payload = vec![0; m.profile.payload_bytes];
-            let interval = Duration::from_secs_f64(1. / m.profile.pps as f64);
-            let target = SocketAddrV4::new(m.profile.group, m.profile.port);
-            let mut next = Instant::now();
-            let mut error = None;
-            for sequence in 1..=m.profile.packets {
-                // Shift the schedule after a late send; never catch up in bursts.
-                loop {
+        if let Some(tx) = tx {
+            scope.spawn(move || {
+                let mut payload = vec![0; m.profile.payload_bytes];
+                let interval = Duration::from_secs_f64(1. / m.profile.pps as f64);
+                let target = SocketAddrV4::new(m.profile.group, m.profile.port);
+                let mut next = Instant::now();
+                let mut error = None;
+                for sequence in 1..=m.profile.packets {
+                    // Shift the schedule after a late send; never catch up in bursts.
+                    loop {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if pause.load(Ordering::Relaxed) {
+                            paused.store(true, Ordering::Relaxed);
+                            thread::sleep(Duration::from_millis(5));
+                            // Resume on a new deadline; paused time is never debt.
+                            next = Instant::now() + interval;
+                            continue;
+                        }
+                        paused.store(false, Ordering::Relaxed);
+                        if Instant::now() >= next {
+                            break;
+                        }
+                        thread::sleep(
+                            next.saturating_duration_since(Instant::now())
+                                .min(Duration::from_millis(5)),
+                        );
+                    }
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    if pause.load(Ordering::Relaxed) {
-                        paused.store(true, Ordering::Relaxed);
-                        thread::sleep(Duration::from_millis(5));
-                        // Resume on a new deadline; paused time is never debt.
-                        next = Instant::now() + interval;
-                        continue;
-                    }
-                    paused.store(false, Ordering::Relaxed);
-                    if Instant::now() >= next {
-                        break;
-                    }
-                    thread::sleep(
-                        next.saturating_duration_since(Instant::now())
-                            .min(Duration::from_millis(5)),
+                    let actual = Instant::now();
+                    late.fetch_max(
+                        actual.saturating_duration_since(next).as_micros() as u64,
+                        Ordering::Relaxed,
                     );
-                }
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let actual = Instant::now();
-                late.fetch_max(
-                    actual.saturating_duration_since(next).as_micros() as u64,
-                    Ordering::Relaxed,
-                );
-                Header {
-                    run: m.run_id,
-                    stream: STREAM_ID,
-                    sequence,
-                }
-                .encode(&mut payload);
-                match tx.send_to(&payload, target) {
-                    Ok(n) if n == payload.len() => {
-                        sent_count.fetch_add(1, Ordering::Relaxed);
+                    Header {
+                        run: m.run_id,
+                        stream: STREAM_ID,
+                        sequence,
                     }
-                    other => {
-                        error = Some(format!("Send sequence {sequence}: {other:?}"));
-                        break;
+                    .encode(&mut payload);
+                    match tx.send_to(&payload, target) {
+                        Ok(n) if n == payload.len() => {
+                            sent_count.fetch_add(1, Ordering::Relaxed);
+                        }
+                        other => {
+                            error = Some(format!("Send sequence {sequence}: {other:?}"));
+                            break;
+                        }
                     }
+                    next = Instant::now() + interval;
                 }
-                next = Instant::now() + interval;
-            }
-            let _ = done_tx.send(error);
-        });
+                let _ = done_tx.send(error);
+            });
+        }
         let monitored = (|| -> Result<()> {
             let mut drain_until = None;
             let mut was_paused = false;
             view.state = "RUNNING".into();
             loop {
                 if dir.join("STOP").exists() || dir.join("RESET").exists() {
+                    anyhow::ensure!(
+                        !dir.join("RESET").exists() || m.profile.role == Role::Local,
+                        "Network reset requires a fresh shared session distributed to receivers"
+                    );
                     stop_tx.store(true, Ordering::Relaxed);
                     view.state = "ABORTED".into();
                     view.stop_reason = Some(
@@ -314,26 +364,51 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
                     break;
                 }
                 if drain_until.is_none() {
-                    pause_tx.store(dir.join("PAUSE").exists(), Ordering::Relaxed);
-                    let paused = paused_ack.load(Ordering::Relaxed);
-                    if paused && !was_paused {
-                        view.pause_count += 1;
-                    }
-                    was_paused = paused;
-                    view.state = if paused { "PAUSED" } else { "RUNNING" }.into();
-                    match done_rx.try_recv() {
-                        Ok(error) => {
-                            if let Some(e) = error {
-                                view.errors.push(e);
-                            }
+                    if m.profile.role == Role::Receiver {
+                        view.state = "LISTENING".into();
+                        let complete =
+                            captured.lock().unwrap().tracker.counters.unique == m.profile.packets;
+                        if complete || dir.join("FINISH").exists() {
+                            view.stop_reason = Some(
+                                if complete {
+                                    "ALL_RECEIVED"
+                                } else {
+                                    "MANUAL_FINALIZE"
+                                }
+                                .into(),
+                            );
                             drain_until =
                                 Some(Instant::now() + Duration::from_millis(m.profile.drain_ms));
                             view.state = "DRAINING".into();
                         }
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            anyhow::bail!("Sender worker disconnected")
+                    } else {
+                        pause_tx.store(dir.join("PAUSE").exists(), Ordering::Relaxed);
+                        let paused = paused_ack.load(Ordering::Relaxed);
+                        if paused && !was_paused {
+                            view.pause_count += 1;
                         }
-                        Err(mpsc::TryRecvError::Empty) => {}
+                        was_paused = paused;
+                        view.state = if paused { "PAUSED" } else { "RUNNING" }.into();
+                        match done_rx.try_recv() {
+                            Ok(error) => {
+                                if let Some(e) = error {
+                                    view.errors.push(e);
+                                }
+                                drain_until = Some(
+                                    Instant::now()
+                                        + if m.profile.role == Role::Sender {
+                                            Duration::ZERO
+                                        } else {
+                                            Duration::from_millis(m.profile.drain_ms)
+                                        },
+                                );
+                                view.state = "DRAINING".into();
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                anyhow::bail!("Sender worker disconnected")
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {}
+                        }
                     }
                 }
                 update(view, &captured, &sent, &lateness, begin);
@@ -358,12 +433,24 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
     if let Some(e) = &capture.error {
         view.errors.push(e.clone());
     }
-    view.missing_ranges = capture.tracker.missing_ranges();
+    if m.profile.role != Role::Sender {
+        view.missing_ranges = capture.tracker.missing_ranges();
+    }
     if view.state == "ABORTED" {
         view.delivery = "ABORTED".into();
         view.overall = "ABORTED".into();
     } else {
         view.state = "FINALIZED".into();
+        if m.profile.role == Role::Sender {
+            view.delivery = "NOT_OBSERVED".into();
+            view.overall = if view.errors.is_empty() {
+                "INCONCLUSIVE"
+            } else {
+                "FAIL"
+            }
+            .into();
+            return Ok(());
+        }
         view.delivery = if view.counters.unique == m.profile.packets {
             "COMPLETE"
         } else {

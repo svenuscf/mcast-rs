@@ -18,12 +18,13 @@ Exit: owner agrees on scope and the first implementation slice.
 Implemented: a versioned header and finite ASM profile, exact sequence bitmap,
 real UDP sender/receiver, editable Ratatui interface, detached local worker,
 live JSON snapshots, final delivery evidence, and loopback/PTY lifecycle checks.
-The initial host verification is macOS on Apple Silicon. The implementation uses
-portable socket APIs; Linux behavior has not yet been verified in this checkout.
+Host verification covers macOS on Apple Silicon and Linux x86_64 in Docker on
+clab-ubuntu. Separate Linux sender/receiver namespaces passed clean delivery and
+controlled network-loss checks, with independent PCAP sequence reconciliation.
 Timing and IGMP verification are explicitly unavailable. Missing ranges preserve
 sequence presence by complement; there is no timestamp evidence yet.
 
-Still required to complete this stage: Linux verification, kernel timestamp
+Still required to complete this stage: kernel timestamp
 capture/evidence, configurable pacing qualification, instrument drop diagnostics,
 and broader receive/persistence fault testing. See README.md for prototype limits.
 
@@ -37,7 +38,12 @@ and broader receive/persistence fault testing. See README.md for prototype limit
 Exit: a repeatable local finite test with honest delivery results. This stage
 does not claim the 1,000-receiver timing acceptance target.
 
-## Stage 2 — Distributed coordinator and multicast scenarios
+## Stage 2 — Distributed coordinator and multicast scenarios (initial endpoint split)
+
+Standalone sender/receiver roles and manual shared-session exchange are
+implemented. A dedicated Docker bridge lab exercises distinct Linux namespaces
+and can inject network loss. This is a diagnostic precursor to the authenticated
+coordinator/readiness/evidence aggregation below, not completion of Stage 2.
 
 - Add authenticated agents, frozen manifests, readiness, warm-up, heartbeats,
   and resumable evidence collection.

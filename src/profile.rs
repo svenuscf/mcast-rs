@@ -1,8 +1,61 @@
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
+use uuid::Uuid;
 
 use crate::protocol::HEADER_LEN;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Local,
+    Sender,
+    Receiver,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    pub schema_version: u32,
+    pub run_id: Uuid,
+    pub group: Ipv4Addr,
+    pub port: u16,
+    pub sender_source: Ipv4Addr,
+    pub payload_bytes: usize,
+    pub packets: u64,
+    pub pps: u32,
+    pub ttl: u32,
+    pub drain_ms: u64,
+}
+
+impl Session {
+    pub fn from_sender(p: &Profile) -> Self {
+        Self {
+            schema_version: 1,
+            run_id: Uuid::new_v4(),
+            group: p.group,
+            port: p.port,
+            sender_source: p.source,
+            payload_bytes: p.payload_bytes,
+            packets: p.packets,
+            pps: p.pps,
+            ttl: p.ttl,
+            drain_ms: p.drain_ms,
+        }
+    }
+
+    pub fn apply(&self, p: &mut Profile) {
+        p.group = self.group;
+        p.port = self.port;
+        p.payload_bytes = self.payload_bytes;
+        p.packets = self.packets;
+        p.pps = self.pps;
+        p.ttl = self.ttl;
+        p.drain_ms = self.drain_ms;
+        p.session = Some(self.clone());
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +70,10 @@ pub struct Profile {
     pub pps: u32,
     pub packets: u64,
     pub drain_ms: u64,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub session: Option<Session>,
 }
 
 impl Default for Profile {
@@ -32,6 +89,8 @@ impl Default for Profile {
             pps: 10,
             packets: 1000,
             drain_ms: 1000,
+            role: Role::Local,
+            session: None,
         }
     }
 }
@@ -83,6 +142,39 @@ impl Profile {
             !self.interface.is_empty() && !self.source.is_unspecified(),
             "Choose an interface and its source IPv4 address"
         );
+        if self.role != Role::Local {
+            let s = self.session.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Export [e] or load [o] a shared session before starting a network role"
+                )
+            })?;
+            ensure!(
+                s.schema_version == 1 && !s.run_id.is_nil(),
+                "Invalid shared session version/run ID"
+            );
+            ensure!(
+                s.group == self.group
+                    && s.port == self.port
+                    && s.payload_bytes == self.payload_bytes
+                    && s.packets == self.packets
+                    && s.pps == self.pps
+                    && s.ttl == self.ttl
+                    && s.drain_ms == self.drain_ms,
+                "Stream differs from shared session; export a fresh session or reload the receiver session"
+            );
+            ensure!(
+                !s.sender_source.is_unspecified()
+                    && !s.sender_source.is_multicast()
+                    && !s.sender_source.is_broadcast(),
+                "Session needs a unicast sender IPv4 address"
+            );
+            if self.role == Role::Sender {
+                ensure!(
+                    s.sender_source == self.source,
+                    "Sender address changed; export a fresh session"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -102,6 +194,50 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_session_keeps_sender_identity_separate_from_receiver_interface() {
+        let mut tx = Profile {
+            interface: "eth0".into(),
+            source: Ipv4Addr::new(192, 0, 2, 1),
+            ..Profile::default()
+        };
+        let session = Session::from_sender(&tx);
+        tx.role = Role::Sender;
+        tx.session = Some(session.clone());
+        assert!(tx.validate().is_ok());
+        let mut rx = Profile {
+            interface: "eth1".into(),
+            source: Ipv4Addr::new(192, 0, 2, 2),
+            role: Role::Receiver,
+            ..Profile::default()
+        };
+        session.apply(&mut rx);
+        assert!(rx.validate().is_ok());
+        assert_ne!(rx.source, rx.session.as_ref().unwrap().sender_source);
+        rx.packets += 1;
+        assert!(
+            rx.validate().is_err(),
+            "Receiver must not silently change the expected range"
+        );
+        tx.source = Ipv4Addr::new(192, 0, 2, 3);
+        assert!(
+            tx.validate().is_err(),
+            "Sender cannot silently change identity"
+        );
+    }
+
+    #[test]
+    fn network_roles_require_an_explicit_session() {
+        let mut p = Profile {
+            interface: "eth0".into(),
+            source: Ipv4Addr::LOCALHOST,
+            role: Role::Sender,
+            ..Profile::default()
+        };
+        assert!(p.validate().is_err());
+        p.role = Role::Receiver;
+        assert!(p.validate().is_err());
+    }
     #[test]
     fn rejects_ambiguous_or_unsupported_profiles() {
         let mut p = Profile::default();

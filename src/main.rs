@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use mcast_rs::{
     engine::{self, Manifest},
-    profile::{self, Profile},
+    profile::{self, Profile, Role},
     ui,
 };
 use std::{
@@ -15,9 +15,23 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None => ui::launch(Profile::default(), None),
+        Some("--sender") if args.len() == 1 => ui::launch(
+            Profile {
+                role: Role::Sender,
+                ..Profile::default()
+            },
+            None,
+        ),
+        Some("--receiver") if args.len() == 1 => ui::launch(
+            Profile {
+                role: Role::Receiver,
+                ..Profile::default()
+            },
+            None,
+        ),
         Some("--help" | "-h") => {
             println!(
-                "mcast-rs — local multicast diagnostic prototype\n\n  mcast-rs                      Interactive terminal UI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: Enter edit, i interface, v validate, s start/resume, p/Space pause/resume,\nx stop, r reset to sequence 1, q detach. Green/red sequence history stays latched.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
+                "mcast-rs — multicast diagnostic prototype\n\n  mcast-rs                      Interactive terminal UI, Local mode\n  mcast-rs --sender             Standalone sender TUI\n  mcast-rs --receiver           Standalone receiver TUI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: i interface, m role, e export sender session.json, o import receiver session,\ns start/resume, p/Space pause sender, f finalize receiver, x stop, r local reset, q detach.\nStart receivers before sender. Network reset requires a fresh shared session exchange.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
             );
             Ok(())
         }
@@ -89,7 +103,11 @@ fn create_run(p: Profile, dir: PathBuf) -> Result<engine::Snapshot> {
         &dir.join("manifest.json"),
         &Manifest {
             schema_version: 1,
-            run_id: Uuid::new_v4(),
+            run_id: if p.role == Role::Local {
+                Uuid::new_v4()
+            } else {
+                p.session.as_ref().unwrap().run_id
+            },
             profile: p,
         },
     )?;

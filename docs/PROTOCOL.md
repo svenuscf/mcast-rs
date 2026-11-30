@@ -17,6 +17,12 @@ network byte order (big endian):
 - Bytes 32–39: unsigned 64-bit sequence number, range 1 through N inclusive.
 - Remaining bytes: zero-filled padding up to the configured UDP payload length.
 
+Standalone Sender and Receiver roles share a version 1 session definition with
+the same UUID and expected range, independent of their local interface choices.
+The sender has no receiving socket and disables host multicast loopback. The
+receiver has no sending socket, filters the session's expected source, and joins
+the group on its own local interface. A sender's delivery verdict is NOT_OBSERVED.
+
 The sender allocates one payload buffer and updates its header per packet. The
 receiver allocates one reusable receive buffer and sequence bitmap. A packet
 must match the run UUID, stream ID, source IPv4 address, and configured payload
@@ -58,6 +64,14 @@ loss accounting continues to use the complete received set. Green/red history
 survives stopping; a reset/new run creates a fresh history. No deliberate pause
 is interpreted as packet loss. This version does not implement a separate
 traffic-silence timeout alarm.
+
+Standalone receivers automatically finalize once all expected sequences arrive.
+Otherwise they keep listening until an operator confirms sender completion with
+FINISH (TUI **f**), then drain and calculate missing ranges including an absent
+tail or whole stream. STOP still means abort. Network reset requires a fresh
+shared session exchange; the automatic reset/restart protocol above is Local
+mode only. No end-of-stream claim is inferred from silence or an unreliable
+multicast marker.
 
 No packet repair or retransmission occurs.
 Acquisition errors are visible, and snapshots without a fresh heartbeat are stale.

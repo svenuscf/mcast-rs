@@ -42,8 +42,10 @@ a host-only check.
 - **w / l:** save/load `profile.json` in the current directory.
 - **?:** show controls.
 
-The prototype supports one finite IPv4 ASM stream and one same-host receiver,
-with local multicast loopback enabled. It provides exact unique/duplicate and
+The prototype supports one finite IPv4 ASM stream in Local, Sender, or Receiver
+mode. Local mode uses one same-host receiver with multicast loopback enabled;
+network modes run independently on different endpoints using a shared session.
+It provides exact unique/duplicate and
 reordering counts, provisional gaps, live PPS, missing sequence ranges, and
 automatic JSON evidence under `runs/`. Configuration is locked during a run.
 The receiver deliberately uses an exclusive UDP port; a port conflict is an
@@ -86,15 +88,21 @@ Reset runs are linked by `next_run.json`; the original run's `result.json` remai
 available, and attaching to its directory follows the successor. The original
 worker log continues to cover resets made by that worker.
 
-**Limits:** timing is always UNQUALIFIED. Complete local delivery produces
+For separate endpoints, see [the network lab guide](docs/NETWORK-LAB.md). In the
+TUI, **m** cycles roles, **e** exports a sender session, **o** imports it on a
+receiver, and **f** finalizes a receiver after the sender has finished. Network
+reset currently requires a fresh session exchange; one-key reset is Local only.
+
+**Limits:** timing is always UNQUALIFIED. Complete diagnostic delivery produces
 overall INCONCLUSIVE, never acceptance PASS. This prototype does not implement
 SSM, verified IGMP versions, PIM validation, kernel/hardware arrival timestamps,
-warm-up qualification, continuous traffic, multiple streams, or remote agents.
+warm-up qualification, continuous traffic, multiple streams, or coordinated
+remote agents. Standalone sender/receiver operation is manually coordinated.
 IGMP is the host's system default and unverified. Packet payloads are capped at
 1472 bytes under a declared 1500-byte path-MTU assumption; path MTU is not probed.
 Rates are best effort, with bounded late-send behavior and no catch-up burst.
 No throughput envelope has been qualified. Live counters and saved evidence are
-local diagnostics, not proof of routed multicast or the original customer target.
+diagnostics, not proof of a particular routing protocol or the original customer target.
 
 ## Intended full operator experience
 
@@ -153,6 +161,7 @@ implemented by this application. IGMP behavior is mediated by the host kernel.
 - [Delivery plan](docs/ROADMAP.md): staged implementation and unresolved choices.
 - [Technical references](docs/REFERENCES.md): primary sources behind the draft.
 - [Prototype protocol](docs/PROTOCOL.md): wire format and current evidence scope.
+- [Separate endpoints and Docker lab](docs/NETWORK-LAB.md): sender/receiver workflow.
 
 ## Verification
 

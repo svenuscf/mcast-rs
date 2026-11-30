@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     engine::{self, Manifest, Snapshot},
-    profile::{self, Profile},
+    profile::{self, Profile, Role, Session},
 };
 
 const FIELDS: [&str; 8] = [
@@ -42,6 +42,12 @@ fn health(s: &Snapshot) -> (&'static str, Color, Color) {
             Color::Black,
             Color::Yellow,
         )
+    } else if s.role == Role::Sender {
+        (
+            "SENDER ONLY — RECEIVER HEALTH UNKNOWN",
+            Color::Black,
+            Color::Cyan,
+        )
     } else if s.counters.unique > 0 {
         ("NO GAPS OBSERVED", Color::Black, Color::Green)
     } else {
@@ -51,8 +57,12 @@ fn health(s: &Snapshot) -> (&'static str, Color, Color) {
 
 fn transport(s: &Snapshot) -> &'static str {
     match s.state.as_str() {
+        "RUNNING" if s.role == Role::Sender => "▶ SENDING — standalone sender",
+        "LISTENING" => "▶ RECEIVING — remote sender state unknown",
         "RUNNING" => "▶ SENDING / RECEIVING",
+        "PAUSED" if s.role == Role::Sender => "Ⅱ PAUSED — sequence retained",
         "PAUSED" => "Ⅱ PAUSED — receiver still listening",
+        "DRAINING" if s.role == Role::Receiver => "■ FINALIZING — receiver draining",
         "DRAINING" => "■ SENDER STOPPED — receiver draining",
         "FINALIZED" => "■ STOPPED — run complete",
         "ABORTED" if s.stop_reason.as_deref() == Some("RESET") => {
@@ -144,11 +154,21 @@ impl App {
         self.profile.validate_host()?;
         let m = Manifest {
             schema_version: 1,
-            run_id: Uuid::new_v4(),
+            run_id: if self.profile.role == Role::Local {
+                Uuid::new_v4()
+            } else {
+                self.profile.session.as_ref().unwrap().run_id
+            },
             profile: self.profile.clone(),
         };
         let dir = PathBuf::from("runs").join(m.run_id.to_string());
-        fs::create_dir_all(&dir)?;
+        fs::create_dir_all("runs")?;
+        fs::create_dir(&dir).map_err(|e| {
+            anyhow::anyhow!(
+                "Create run {}: {e}. Export a fresh shared session for a new network run.",
+                dir.display()
+            )
+        })?;
         engine::write_json(&dir.join("manifest.json"), &m)?;
         engine::write_json(&dir.join("snapshot.json"), &Snapshot::initial(&m))?;
         let log = fs::File::create(dir.join("worker.log"))?;
@@ -174,7 +194,34 @@ impl App {
         self.previous = None;
         self.tx_pps = 0.;
         self.rx_pps = 0.;
-        self.message = "Local worker started; p pauses/resumes, x stops, q detaches. Health stays latched for this run.".into();
+        self.message = match self.profile.role {
+            Role::Receiver => "Receiver listening; sender may pause without resetting sequence. f finalizes after sender is done; x aborts.",
+            Role::Sender => "Sender started; p pauses/resumes, x stops, q detaches. Observe delivery health on receiver.",
+            Role::Local => "Local worker started; p pauses/resumes, x stops, q detaches. Health stays latched for this run.",
+        }.into();
+        Ok(())
+    }
+
+    fn export_session(&mut self) -> Result<()> {
+        let mut local = self.profile.clone();
+        local.role = Role::Local;
+        local.session = None;
+        local.validate_host()?;
+        self.profile.session = Some(Session::from_sender(&local));
+        self.profile.role = Role::Sender;
+        engine::write_json(
+            Path::new("session.json"),
+            self.profile.session.as_ref().unwrap(),
+        )?;
+        self.message = "Exported session.json; copy it to receivers and load with o. Start receivers before sender.".into();
+        Ok(())
+    }
+
+    fn import_session(&mut self) -> Result<()> {
+        let s: Session = engine::read_json(Path::new("session.json"))?;
+        s.apply(&mut self.profile);
+        self.profile.role = Role::Receiver;
+        self.message = "Loaded receiver session; choose THIS host's interface with i, then s to listen. f finalizes after sender is done.".into();
         Ok(())
     }
 
@@ -265,7 +312,16 @@ impl App {
                         else { self.editing = Some(self.value(self.selected)); }
                     }
                     KeyCode::Char('i') if !self.active() => self.cycle_interface(),
+                    KeyCode::Char('m') if !self.active() => {
+                        self.profile.role = match self.profile.role { Role::Local => Role::Sender, Role::Sender => Role::Receiver, Role::Receiver => Role::Local };
+                        self.message = format!("Role: {:?}. e exports a sender session; o loads a receiver session.", self.profile.role);
+                    }
+                    KeyCode::Char('e') if !self.active() => self.export_session()?,
+                    KeyCode::Char('o') if !self.active() => self.import_session()?,
                     KeyCode::Char('s') if !self.active() => self.start()?,
+                    KeyCode::Char('r') if self.profile.role != Role::Local => {
+                        self.message = "Network reset needs a fresh shared session: stop, e export on sender, o load on receivers. Local reset is unchanged.".into();
+                    }
                     KeyCode::Char('r') if !self.active() => self.start()?,
                     KeyCode::Char('r') if self.active() => {
                         if let Some(dir) = &self.run_dir { fs::write(dir.join("RESET"), b"operator reset\n")?; }
@@ -275,7 +331,7 @@ impl App {
                         if let Some(dir) = &self.run_dir { fs::remove_file(dir.join("PAUSE"))?; }
                         self.message = "Resume requested; sequence and health history continue".into();
                     }
-                    KeyCode::Char('p') | KeyCode::Char(' ') if self.active() && self.snapshot.as_ref().is_none_or(|s| matches!(s.state.as_str(), "PREFLIGHT" | "RUNNING" | "PAUSED")) => {
+                    KeyCode::Char('p') | KeyCode::Char(' ') if self.profile.role != Role::Receiver && self.active() && self.snapshot.as_ref().is_none_or(|s| matches!(s.state.as_str(), "PREFLIGHT" | "RUNNING" | "PAUSED")) => {
                         if let Some(dir) = &self.run_dir {
                             let marker = dir.join("PAUSE");
                             if marker.exists() {
@@ -304,7 +360,11 @@ impl App {
                         if let Some(dir) = &self.run_dir { fs::write(dir.join("STOP"), b"operator abort\n")?; }
                         self.message = "Abort requested; preserving partial results".into();
                     }
-                    KeyCode::Char('?') => self.message = "Enter edit; i interface; v validate; s start/resume; p/Space pause/resume; x stop; r reset to sequence 1; w/l save/load; q detach. Colors show sequence history.".into(),
+                    KeyCode::Char('f') if self.profile.role == Role::Receiver && self.active() => {
+                        if let Some(dir) = &self.run_dir { fs::write(dir.join("FINISH"), b"operator confirmed sender completed\n")?; }
+                        self.message = "Finalizing receiver after drain; missing first/last/all packets count as loss. Use only after sender completed.".into();
+                    }
+                    KeyCode::Char('?') => self.message = "m role; e export sender session.json; o import receiver session; s start; p pause sender; f finalize receiver; x stop; r local reset; q detach.".into(),
                     _ => {},
                 }
                 Ok(())
@@ -325,7 +385,7 @@ impl App {
             Constraint::Length(5),
         ])
         .split(f.area());
-        f.render_widget(Paragraph::new("mcast-rs  /  multicast delivery instrument  /  prototype 0.1\n▶ [s] Start / Resume    Ⅱ [p / Space] Pause / Resume    ■ [x] Stop    ↺ [r] Reset    [q] Detach\nOne local ASM stream • Timing UNQUALIFIED • Colors show reception history")
+        f.render_widget(Paragraph::new(format!("mcast-rs  /  multicast delivery instrument  /  role: {:?}\n▶ [s] Start / Resume    Ⅱ [p] Pause sender    ■ [x] Stop    [f] Finalize RX    [q] Detach\n[m] Role  [e] Export session  [o] Import session  [r] Local reset • Timing UNQUALIFIED", self.profile.role))
             .style(Style::default().fg(Color::Cyan)), rows[0]);
         let columns = Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)])
             .split(rows[1]);
@@ -352,6 +412,20 @@ impl App {
             Line::from("IPv4 UDP / ASM / IGMP: system default, unverified"),
             Line::from("PIM: external network prerequisite"),
             Line::from(format!(
+                "Session: {}",
+                self.profile
+                    .session
+                    .as_ref()
+                    .map_or("local".into(), |s| s.run_id.to_string())
+            )),
+            Line::from(format!(
+                "Expected sender: {}",
+                self.profile
+                    .session
+                    .as_ref()
+                    .map_or(self.profile.source, |s| s.sender_source)
+            )),
+            Line::from(format!(
                 "Estimated duration: {:.1}s + drain",
                 self.profile.packets as f64 / self.profile.pps.max(1) as f64
             )),
@@ -375,7 +449,7 @@ impl App {
         let stats = if let Some(s) = &self.snapshot {
             let stale = !s.finished() && engine::now_ms().saturating_sub(s.updated_unix_ms) > 3000;
             format!(
-                "{}\n{}\nState: {}{}\nRun: {}\nElapsed: {:.1}s / pauses: {}\nLocal receiver: 1 expected\n\nSent: {} / {}\nUnique received: {}\nLive TX / RX: {:.1} / {:.1} PPS\nProvisional gaps: {}\nFirst gap sequence (latched): {:?}\nDuplicates / reordered: {} / {}\nMalformed / foreign / invalid seq: {} / {} / {}\nMax sender deadline lateness: {} us\n\nDelivery: {}\nTiming: {}\nOverall: {}\nMissing ranges (first 8): {:?}\n{}\nEvidence: {}",
+                "{}\n{}\nState: {}{}\nRun: {}\nElapsed: {:.1}s / pauses: {}\n{}\n\nSent: {} / {}\nUnique received: {}\nLive TX / RX: {:.1} / {:.1} PPS\nProvisional gaps: {}\nFirst gap sequence (latched): {:?}\nDuplicates / reordered: {} / {}\nMalformed / foreign / invalid seq: {} / {} / {}\nMax sender deadline lateness: {} us\n\nDelivery: {}\nTiming: {}\nOverall: {}\nMissing ranges (first 8): {:?}\n{}\nEvidence: {}",
                 transport(s),
                 health(s).0,
                 s.state,
@@ -387,6 +461,11 @@ impl App {
                 s.run_id,
                 s.elapsed_secs,
                 s.pause_count,
+                if s.role == Role::Sender {
+                    "Remote receiver delivery not observed"
+                } else {
+                    "Local receiver: 1 expected"
+                },
                 s.sent,
                 s.expected_packets,
                 s.counters.unique,
@@ -410,7 +489,10 @@ impl App {
                     .map_or(String::new(), |p| p.display().to_string())
             )
         } else {
-            "No active run.\n\nChoose an explicit interface, edit the stream,\nvalidate with v, then start with s.\n\nThis prototype receives its own multicast locally.\nIt does not prove routed delivery or clock alignment.\n\nResults are saved automatically under runs/.".into()
+            format!(
+                "No active run.\nRole: {:?}\n\nChoose this host's interface with i.\nSender: e exports session.json.\nReceiver: o imports session.json; s listens.\nStart receiver before starting sender.\n\nLocal mode receives its own multicast.\nNetwork roles use separate endpoints.\nTiming remains UNQUALIFIED.\n\nResults are saved automatically under runs/.",
+                self.profile.role
+            )
         };
         let panel_style = self.snapshot.as_ref().map_or(Style::default(), |s| {
             let (_, fg, bg) = health(s);
@@ -427,7 +509,7 @@ impl App {
                 .wrap(Wrap { trim: false }),
             columns[1],
         );
-        f.render_widget(Paragraph::new(format!("{}\n↑/↓ select  Enter edit  i interface  v validate  s start  p pause/resume  x stop  r reset  w/l save/load  ? help  q detach", self.message))
+        f.render_widget(Paragraph::new(format!("{}\n↑/↓ select  Enter edit  i interface  m role  e/o session  s start  p pause  x stop  f finalize RX  r local reset  ? help", self.message))
             .block(Block::default().borders(Borders::ALL).title(" Operator ")).wrap(Wrap { trim: false }), rows[2]);
     }
 }
@@ -447,6 +529,18 @@ pub fn launch(profile: Profile, attach: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standalone_sender_cannot_claim_receiver_health() {
+        let mut s = received();
+        s.role = Role::Sender;
+        s.state = "RUNNING".into();
+        assert_eq!(health(&s).2, Color::Cyan);
+        assert!(transport(&s).contains("standalone sender"));
+        s.role = Role::Receiver;
+        s.state = "LISTENING".into();
+        assert_eq!(health(&s).2, Color::Green);
+        assert!(transport(&s).contains("remote sender state unknown"));
+    }
     fn received() -> Snapshot {
         let mut s = Snapshot::initial(&Manifest {
             schema_version: 1,
