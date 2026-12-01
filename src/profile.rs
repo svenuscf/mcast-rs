@@ -14,7 +14,7 @@ pub enum Role {
     Receiver,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
     pub schema_version: u32,
@@ -57,7 +57,7 @@ impl Session {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub schema_version: u32,
@@ -74,6 +74,8 @@ pub struct Profile {
     pub role: Role,
     #[serde(default)]
     pub session: Option<Session>,
+    #[serde(default)]
+    pub coordinated: bool,
 }
 
 impl Default for Profile {
@@ -91,6 +93,7 @@ impl Default for Profile {
             drain_ms: 1000,
             role: Role::Local,
             session: None,
+            coordinated: false,
         }
     }
 }
@@ -108,6 +111,10 @@ pub fn interfaces() -> Result<Vec<(String, Ipv4Addr)>> {
 impl Profile {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "Unsupported profile version");
+        ensure!(
+            !self.coordinated || self.role != Role::Local,
+            "Coordinated runs require a sender or receiver role"
+        );
         ensure!(self.group.is_multicast(), "Group must be IPv4 multicast");
         ensure!(
             self.group.octets()[0] != 232,

@@ -40,10 +40,13 @@ does not claim the 1,000-receiver timing acceptance target.
 
 ## Stage 2 — Distributed coordinator and multicast scenarios (initial endpoint split)
 
-Standalone sender/receiver roles and manual shared-session exchange are
-implemented. A dedicated Docker bridge lab exercises distinct Linux namespaces
-and can inject network loss. This is a diagnostic precursor to the authenticated
-coordinator/readiness/evidence aggregation below, not completion of Stage 2.
+Standalone sender/receiver roles and a controller workflow are implemented.
+Version 0.2 adds process/SSH agent registration, a fixed expected receiver set,
+readiness-gated sender release, coordinated lifecycle/reset, automatic finalization,
+and complete checksummed evidence collection. A separate three-container lab
+exercises two receivers. Readiness is socket membership, not yet warm-up traffic
+qualification; large-scale qualification, richer protocol scenarios, and timing
+remain outstanding. See CONTROLLER.md for the supported workflow and limits.
 
 - Add authenticated agents, frozen manifests, readiness, warm-up, heartbeats,
   and resumable evidence collection.

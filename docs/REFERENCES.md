@@ -30,3 +30,8 @@ in this repository are project decisions, not guarantees made by these sources.
 The requirements also incorporate the owner's clarified historical acceptance
 target from this project discussion: one million total packets, one thousand
 receivers, zero missing packets, and same-packet arrival spread at most 10 ms.
+
+- [OpenSSH ssh_config](https://man.openbsd.org/ssh_config): strict host-key
+  verification and noninteractive management transport.
+- [flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html): kernel-owned
+  advisory locks for exclusive controller/agent ownership.

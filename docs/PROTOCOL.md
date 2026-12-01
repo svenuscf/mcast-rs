@@ -3,6 +3,14 @@
 Version 1, diagnostic scope. This is independent of the historical Java wire
 format; Java/Rust interoperability is not currently supported.
 
+Controller mode in 0.2 retains this data format. Its management protocol is
+separate JSON-line RPC over authenticated SSH or a local process/Docker channel.
+Managed senders create their socket and enter ARMED without sending. GO is only
+issued after every required receiver reports joined membership for the frozen
+manifest digest. Managed receivers retain state through pause and await reliable
+controller finalization, including when final packets never arrive. A managed
+reset closes the previous run and prepares a new UUID at every endpoint.
+
 ## UDP payload
 
 The payload begins with a fixed 40-byte header. All multi-byte integers use

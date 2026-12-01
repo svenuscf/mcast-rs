@@ -637,13 +637,15 @@ dependencies = [
 
 [[package]]
 name = "mcast-rs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "if-addrs",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
  "uuid",
 ]

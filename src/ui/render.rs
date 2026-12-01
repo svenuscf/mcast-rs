@@ -44,6 +44,9 @@ fn source(p: &Profile) -> String {
 }
 
 fn controls(app: &App) -> &'static str {
+    if app.controlled() {
+        return "Controller managed   ·   1 Live   3 Details   q Detach";
+    }
     if app.view == View::Live
         && app.profile.role != Role::Local
         && app.snapshot.as_ref().is_some_and(|s| s.finished())
@@ -230,7 +233,9 @@ fn live(app: &App, f: &mut Frame, area: Rect, accent: Color) {
     } else {
         lines.push(Line::from("No active run."));
         lines.push(Line::from(""));
-        lines.push(Line::from(if app.profile.interface.is_empty() {
+        lines.push(Line::from(if app.controlled() {
+            "Waiting for the controller to prepare this endpoint."
+        } else if app.profile.interface.is_empty() {
             "Choose an interface in 2 Setup."
         } else if app.profile.role != Role::Local && app.profile.session.is_none() {
             "Load or export a session in 2 Setup."
@@ -309,7 +314,7 @@ fn setup(app: &App, f: &mut Frame, area: Rect) {
         Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(if app.active() {
+                .title(if app.active() || app.controlled() {
                     " SETUP — locked during run "
                 } else {
                     " SETUP "

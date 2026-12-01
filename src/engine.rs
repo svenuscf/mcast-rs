@@ -197,6 +197,9 @@ fn run_once(dir: &Path) -> Result<Snapshot> {
             "Standalone receiver; manually coordinated shared session; timing unqualified".into()
         }
     };
+    if manifest.profile.coordinated {
+        snapshot.scope = "Controller-coordinated run; socket membership readiness only; timing/forwarding qualification unavailable".into();
+    }
     if manifest.profile.role == Role::Sender {
         snapshot.expected_receivers = 0;
     }
@@ -289,8 +292,14 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
                 let mut payload = vec![0; m.profile.payload_bytes];
                 let interval = Duration::from_secs_f64(1. / m.profile.pps as f64);
                 let target = SocketAddrV4::new(m.profile.group, m.profile.port);
-                let mut next = Instant::now();
                 let mut error = None;
+                while m.profile.coordinated
+                    && !dir.join("GO").exists()
+                    && !stop.load(Ordering::Relaxed)
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let mut next = Instant::now();
                 for sequence in 1..=m.profile.packets {
                     // Shift the schedule after a late send; never catch up in bursts.
                     loop {
@@ -368,9 +377,11 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
                         view.state = "LISTENING".into();
                         let complete =
                             captured.lock().unwrap().tracker.counters.unique == m.profile.packets;
-                        if complete || dir.join("FINISH").exists() {
+                        if (!m.profile.coordinated && complete) || dir.join("FINISH").exists() {
                             view.stop_reason = Some(
-                                if complete {
+                                if m.profile.coordinated {
+                                    "CONTROLLER_FINALIZE"
+                                } else if complete {
                                     "ALL_RECEIVED"
                                 } else {
                                     "MANUAL_FINALIZE"
@@ -388,7 +399,14 @@ fn acquire(dir: &Path, m: &Manifest, view: &mut Snapshot) -> Result<()> {
                             view.pause_count += 1;
                         }
                         was_paused = paused;
-                        view.state = if paused { "PAUSED" } else { "RUNNING" }.into();
+                        view.state = if m.profile.coordinated && !dir.join("GO").exists() {
+                            "ARMED"
+                        } else if paused {
+                            "PAUSED"
+                        } else {
+                            "RUNNING"
+                        }
+                        .into();
                         match done_rx.try_recv() {
                             Ok(error) => {
                                 if let Some(e) = error {

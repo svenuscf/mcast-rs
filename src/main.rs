@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use mcast_rs::{
+    agent, controller, controller_ui,
     engine::{self, Manifest},
     profile::{self, Profile, Role},
     ui,
@@ -15,6 +16,39 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None => ui::launch(Profile::default(), None),
+        Some("--agent") if args.len() == 3 => {
+            let role = match args[1].as_str() {
+                "sender" => Role::Sender,
+                "receiver" => Role::Receiver,
+                _ => bail!("Agent role must be sender or receiver"),
+            };
+            agent::serve(role, &PathBuf::from(&args[2]))
+        }
+        Some("--controller") if args.len() == 2 => controller_ui::launch(&PathBuf::from(&args[1])),
+        Some("--controller-init") if args.len() == 2 => {
+            println!(
+                "{}",
+                controller::ensure_worker(&PathBuf::from(&args[1]))?.display()
+            );
+            Ok(())
+        }
+        Some("--watch-agent") if args.len() == 2 => ui::watch(&PathBuf::from(&args[1])),
+        Some("--controller-view") if args.len() == 2 => {
+            controller_ui::attach(&PathBuf::from(&args[1]))
+        }
+        Some("--controller-worker") if args.len() == 2 => controller::run(&PathBuf::from(&args[1])),
+        Some("--controller-command") if args.len() == 3 => {
+            let action = match args[2].as_str() {
+                "start" => controller::Action::Start,
+                "pause" => controller::Action::TogglePause,
+                "stop" => controller::Action::Stop,
+                "reset" => controller::Action::Reset,
+                "shutdown" => controller::Action::Shutdown,
+                _ => bail!("Unknown controller command"),
+            };
+            println!("{}", controller::submit(&PathBuf::from(&args[1]), action)?);
+            Ok(())
+        }
         Some("--sender") if args.len() == 1 => ui::launch(
             Profile {
                 role: Role::Sender,
@@ -31,7 +65,7 @@ fn main() -> Result<()> {
         ),
         Some("--help" | "-h") => {
             println!(
-                "mcast-rs — multicast diagnostic prototype\n\n  mcast-rs                      Interactive terminal UI, Local mode\n  mcast-rs --sender             Standalone sender TUI\n  mcast-rs --receiver           Standalone receiver TUI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: i interface, m role, e export sender session.json, o import receiver session,\ns start/resume, p/Space pause sender, f finalize receiver, x stop, r local reset, q detach.\nStart receivers before sender. Network reset requires a fresh shared session exchange.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
+                "mcast-rs — multicast diagnostic prototype\n\n  mcast-rs --controller CONFIG  Coordinated control TUI\n  mcast-rs --controller-init CONFIG  Start detached controller\n  mcast-rs --controller-view DIR  Reattach controller UI\n  mcast-rs --controller-command DIR ACTION  start/pause/stop/reset/shutdown\n  mcast-rs --watch-agent DIR    Read-only managed endpoint monitor\n\n  mcast-rs                      Interactive terminal UI, Local mode\n  mcast-rs --sender             Standalone sender TUI\n  mcast-rs --receiver           Standalone receiver TUI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: i interface, m role, e export sender session.json, o import receiver session,\ns start/resume, p/Space pause sender, f finalize receiver, x stop, r local reset, q detach.\nStart receivers before sender. Network reset requires a fresh shared session exchange.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
             );
             Ok(())
         }

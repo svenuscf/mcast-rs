@@ -95,6 +95,7 @@ pub struct App {
     rx_pps: f64,
     view: View,
     detail_scroll: u16,
+    monitor_root: Option<PathBuf>,
 }
 
 impl App {
@@ -111,6 +112,7 @@ impl App {
             rx_pps: 0.,
             view: View::Live,
             detail_scroll: 0,
+            monitor_root: None,
             message: "Ready. Use 2 Setup to configure.".into(),
         })
     }
@@ -129,6 +131,10 @@ impl App {
                 .snapshot
                 .as_ref()
                 .is_some_and(|s| s.finished() && s.stop_reason.as_deref() != Some("RESET"))
+    }
+
+    fn controlled(&self) -> bool {
+        self.monitor_root.is_some() || self.profile.coordinated
     }
 
     fn value(&self, n: usize) -> String {
@@ -280,6 +286,20 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        if let Some(root) = &self.monitor_root
+            && let Ok(current) = engine::read_json::<PathBuf>(&root.join("current.json"))
+            && self.run_dir.as_ref() != Some(&current)
+        {
+            match self.attach(current) {
+                Ok(()) => {
+                    self.message =
+                        "Controller prepared a new session. Use the controller window for controls."
+                            .into()
+                }
+                Err(e) => self.message = format!("Cannot follow managed session: {e:#}"),
+            }
+            return;
+        }
         // The worker owns reset/restart, including while the UI is detached.
         // Follow at most one successor per refresh; repeated resets never block
         // rendering or overwrite a previous run's evidence.
@@ -354,6 +374,18 @@ impl App {
                     }
                     _ => self.editing = Some(text),
                 }
+                continue;
+            }
+            if self.controlled()
+                && (matches!(
+                    key.code,
+                    KeyCode::Char(
+                        's' | 'p' | ' ' | 'x' | 'r' | 'f' | 'i' | 'm' | 'e' | 'o' | 'w' | 'l' | 'v'
+                    )
+                ) || (key.code == KeyCode::Enter && self.view == View::Setup))
+            {
+                self.message =
+                    "Controller-managed endpoint. Use the controller window for controls.".into();
                 continue;
             }
             let action: Result<()> = (|| {
@@ -533,6 +565,21 @@ pub fn launch(profile: Profile, attach: Option<PathBuf>) -> Result<()> {
             app.load_existing_session(dir)?;
         }
     }
+    ratatui::run(|terminal| app.run(terminal))
+}
+
+pub fn watch(root: &Path) -> Result<()> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        bail!("The endpoint monitor needs a terminal");
+    }
+    let info: crate::agent::Info = engine::read_json(&root.join("registration.json"))?;
+    let mut app = App::new(Profile {
+        role: info.role,
+        ..Profile::default()
+    })?;
+    app.monitor_root = Some(root.into());
+    app.message = "Controller managed. Waiting for a prepared session.".into();
     ratatui::run(|terminal| app.run(terminal))
 }
 

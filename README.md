@@ -3,9 +3,15 @@
 A Rust multicast test instrument with an interactive terminal UI, continuing
 [Chun Fung Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
 
-**Status: first local diagnostic prototype.** The project name is provisional.
+**Status: coordinated diagnostic prototype (0.2).** The project name is provisional.
 This repository was initialized on 1 December 2026. Distributed acceptance and
 qualified timing are still planned work.
+
+The [controller workflow](docs/CONTROLLER.md) now manages one sender and a fixed
+receiver registry: readiness-gated Start, coordinated Pause/Stop/Reset, automatic
+receiver finalization, and checksummed result collection. Existing standalone
+modes remain available. The controller is deployed in its own clab-ubuntu Docker
+lab; it does not replace the original sender/receiver lab.
 
 ## Why this exists
 
@@ -102,7 +108,8 @@ worker log continues to cover resets made by that worker.
 For separate endpoints, see [the network lab guide](docs/NETWORK-LAB.md). In the
 Setup view, **m** cycles roles, **e** exports a sender session, **o** imports it on a
 receiver, and **f** finalizes a receiver after the sender has finished. Network
-reset currently requires a fresh session exchange; one-key reset is Local only.
+reset in standalone mode requires a fresh session exchange; the controller
+automates that exchange and reset across managed endpoints.
 
 **Limits:** timing is always UNQUALIFIED. Complete diagnostic delivery produces
 overall INCONCLUSIVE, never acceptance PASS. This prototype does not implement
