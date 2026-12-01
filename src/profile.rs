@@ -27,6 +27,8 @@ pub struct Session {
     pub pps: u32,
     pub ttl: u32,
     pub drain_ms: u64,
+    #[serde(default)]
+    pub dscp: u8,
 }
 
 impl Session {
@@ -42,6 +44,7 @@ impl Session {
             pps: p.pps,
             ttl: p.ttl,
             drain_ms: p.drain_ms,
+            dscp: p.dscp,
         }
     }
 
@@ -53,6 +56,7 @@ impl Session {
         p.pps = self.pps;
         p.ttl = self.ttl;
         p.drain_ms = self.drain_ms;
+        p.dscp = self.dscp;
         p.session = Some(self.clone());
     }
 }
@@ -70,6 +74,8 @@ pub struct Profile {
     pub pps: u32,
     pub packets: u64,
     pub drain_ms: u64,
+    #[serde(default)]
+    pub dscp: u8,
     #[serde(default)]
     pub role: Role,
     #[serde(default)]
@@ -91,6 +97,7 @@ impl Default for Profile {
             pps: 10,
             packets: 1000,
             drain_ms: 1000,
+            dscp: 0,
             role: Role::Local,
             session: None,
             coordinated: false,
@@ -128,6 +135,7 @@ impl Profile {
             self.port >= 1024,
             "Prototype uses unprivileged UDP ports 1024–65535"
         );
+        ensure!(self.dscp <= 63, "DSCP must be 0–63");
         ensure!((1..=255).contains(&self.ttl), "TTL must be 1–255");
         ensure!(
             (HEADER_LEN..=1472).contains(&self.payload_bytes),
@@ -166,7 +174,8 @@ impl Profile {
                     && s.packets == self.packets
                     && s.pps == self.pps
                     && s.ttl == self.ttl
-                    && s.drain_ms == self.drain_ms,
+                    && s.drain_ms == self.drain_ms
+                    && s.dscp == self.dscp,
                 "Stream differs from shared session; export a fresh session or reload the receiver session"
             );
             ensure!(

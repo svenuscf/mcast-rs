@@ -36,26 +36,32 @@ diagnostic result, not the original 1,000-receiver / 10 ms qualification.
 ## clab-ubuntu lab
 
 The controller has a separate internal bridge and three new containers. The
-existing `mcast-rs-tx` / `mcast-rs-rx` standalone lab is unchanged.
+existing `mcast-rs-tx` / `mcast-rs-rx` standalone lab and earlier 0.2 controller
+lab are unchanged. Version 0.3 is staged separately under
+`/home/svenus/mcast-rs-management` with the `mcast-rs-v03-*` containers.
 
 Open the controller from your Mac:
 
 ```sh
-ssh -t svenus@192.168.12.244 'cd /home/svenus/mcast-rs-prototype && lab-state/controller-lab/bin/mcast-rs --controller lab-state/controller-lab/controller.json'
+ssh -t svenus@192.168.12.244 'cd /home/svenus/mcast-rs-management && lab-state/controller-lab/bin/mcast-rs --controller lab-state/controller-lab/controller.json'
 ```
 
 Open optional read-only endpoint monitors after the controller registers its
 agents:
 
 ```sh
-ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-ctl-tx mcast-rs --watch-agent /work/agent-runs'
-ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-ctl-rx1 mcast-rs --watch-agent /work/agent-runs'
-ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-ctl-rx2 mcast-rs --watch-agent /work/agent-runs'
+ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v03-tx mcast-rs --watch-agent /work/agent-runs'
+ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v03-rx1 mcast-rs --watch-agent /work/agent-runs'
+ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v03-rx2 mcast-rs --watch-agent /work/agent-runs'
 ```
 
 Use the controller's **s/p/x/r** controls; monitors follow the current session
 automatically and do not expose competing controls. Reset clears health only
 for the new session; every prior run remains saved.
+
+For scripts targeting this staged lab, set `MCAST_LAB_PREFIX=mcast-rs-v03` and
+`MCAST_LAB_IMAGE=mcast-rs:management`. Other lab setups can use their own prefix;
+the historical default names are retained when these variables are absent.
 
 The default profile is 10,000 packets at 200 PPS, a 256-byte UDP payload, group
 239.20.20.1, port 5100 and TTL 1. Sender and receivers use separate Linux network
@@ -87,7 +93,7 @@ the surrounding endpoint definition):
 {
   "kind": "ssh",
   "host": "svenus@192.168.12.244",
-  "container": "mcast-rs-ctl-rx1",
+  "container": "mcast-rs-v03-rx1",
   "executable": "mcast-rs",
   "root": "/work/remote-agent"
 }
@@ -153,3 +159,95 @@ controller and verify that reopening it aborts and preserves the interrupted
 run without silently replaying traffic. SSH management has also been exercised
 from the Mac controller to all three Linux Docker agents, with both receivers
 delivering the complete 100-packet stream.
+
+## Management traffic and QoS (0.3)
+
+**4 Management** edits polling and transfer budgets without adding counters to
+Live. Select a field, press Enter, edit, and press **w** to apply. These settings
+are frozen during a run, just like stream parameters. **2 Setup** adds multicast
+DSCP. Old JSON configs default to multicast DSCP 0 and these management settings:
+
+```json
+"management": {
+  "poll_ms": 1000,
+  "telemetry_bytes_per_sec": 65536,
+  "evidence_bytes_per_sec": 262144,
+  "ssh_dscp": null
+}
+```
+
+`poll_ms` is the minimum interval per endpoint during RUNNING/PAUSED. One shared
+pacer limits aggregate routine status traffic across the registry, visiting
+endpoints in turn. A small budget stretches the actual refresh interval;
+**3 Details** shows the last poll age of each endpoint. It also shows cumulative
+routine telemetry and evidence JSON bytes. Endpoint measurement continues
+independently at full fidelity; slower telemetry does not sample the packet
+sequence tracker.
+
+Budgets count serialized JSON requests **and** responses, including newline and
+JSON escaping. They do not include SSH encryption, authentication, TCP/IP,
+Ethernet, acknowledgments, or retransmissions. This is application pacing, not a
+hard link bandwidth cap. Each pacer permits an initial RPC, then delays the next
+RPC by the actual byte cost divided by its rate. There is no saved burst credit.
+A status RPC can be up to the protocol frame limit; evidence uses chunks of at
+most 32 KiB of artifact data, with additional JSON overhead. A final RPC need
+not finish repaying its pacing debt before the report is saved.
+
+Readiness, registration, urgent commands, and shutdown/finalization status checks
+bypass the routine telemetry pacer. Thus Stop/Pause do not wait for polling debt;
+they remain subject to existing synchronous RPC timeouts and OS scheduling.
+Low telemetry rates can delay observing sender completion and exposing loss in
+the controller, while the endpoint still records it immediately. Stop/Reset are
+processed by the worker between polling rounds. Evidence collection starts
+after measurement termination; it shares one aggregate transfer pacer across
+all endpoints and keeps publishing the controller heartbeat while waiting.
+Controls submitted during collection are processed once collection finishes.
+
+`stream.dscp` is a decimal 6-bit DSCP (0–63). The sender writes it to the IPv4 DS
+field with ECN bits zero. It is part of the shared session and frozen manifest;
+receiver and sender profiles must agree. Choose the class that matches the
+application being tested. `management.ssh_dscp` accepts 0–63 or null (`default`
+in the UI). Null preserves the system SSH policy. An explicit value supplies
+OpenSSH's full DS-field value for both interactive/noninteractive IPQoS slots,
+and disables connection sharing so an existing master cannot silently override
+that choice. Client marking affects **controller-to-agent SSH packets only**;
+reply marking needs SSH server or network configuration. Docker/local transports
+use process pipes and have no management IP packets to mark.
+
+Control, telemetry and evidence still share one authenticated SSH connection
+per endpoint. Evidence therefore has that connection's marking too; there is
+no independent bulk DSCP in this release. It is throttled after measurement
+ends. Separating bulk traffic into another transport/class remains future work.
+Management IPs can already differ from multicast interface IPs. Dedicated
+management interfaces/paths avoid shared link contention; VLAN/VRF separation
+on one physical link does not by itself provide that isolation.
+
+Use a bounded assured management allocation, with a configured ceiling. CS2
+(decimal 16) is an example for OAM, not an automatic default or a request for
+unlimited strict priority. Match your actual network policy. See
+[RFC 4594](https://www.rfc-editor.org/rfc/rfc4594.html) and OpenSSH's
+[IPQoS parser](https://github.com/openssh/openssh-portable/blob/master/misc.c).
+Marking alone does not provision a queue or prove forwarding policy.
+
+Agent protocol 2 prevents a new controller silently mixing with older agents
+that cannot preserve the DSCP session field. Update controller and agents
+together. Physical-host installation remains a separate deployment task.
+
+### Isolated management-path check
+
+```sh
+docker build -t mcast-rs:management .
+docker build -f Dockerfile.qos-lab -t mcast-rs:qos-lab .
+python3 scripts/check_management_lab.py
+```
+
+The test creates four containers on two internal bridges, with ephemeral SSH
+keys and no published ports. It compares separate-interface OOB SSH, shared-data
+interface SSH, and shared-interface CS2 SSH with a bounded HTB management queue.
+Each baseline transfers 600 packets to two receivers; PCAP verifies multicast
+DSCP and management-path placement, and queue counters verify classification.
+A further lossy run checks multi-chunk evidence, checksums, exact missing ranges,
+and aggregate transfer pacing. Artifacts stay under ignored `lab-state/`; test
+containers/networks are removed. This is functional coverage of software paths,
+not proof of performance under congestion, physical isolation, 1,000 receivers,
+or same-packet arrival spread. Timing remains UNQUALIFIED.

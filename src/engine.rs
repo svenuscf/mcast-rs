@@ -140,6 +140,7 @@ fn sockets(p: &Profile) -> Result<(Option<UdpSocket>, Option<UdpSocket>)> {
         tx.bind(&SocketAddrV4::new(p.source, 0).into())?;
         tx.set_multicast_if_v4(&p.source)?;
         tx.set_multicast_ttl_v4(p.ttl)?;
+        tx.set_tos_v4(u32::from(p.dscp) << 2)?;
         tx.set_multicast_loop_v4(p.role == Role::Local)?;
         tx.set_write_timeout(Some(Duration::from_millis(100)))?;
         Some(tx.into())

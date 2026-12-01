@@ -57,6 +57,44 @@ pub struct Stream {
     pub pps: u32,
     pub packets: u64,
     pub drain_ms: u64,
+    #[serde(default)]
+    pub dscp: u8,
+}
+
+/// Rates count serialized JSON request + response bytes, not SSH/TCP overhead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Management {
+    pub poll_ms: u64,
+    pub telemetry_bytes_per_sec: u64,
+    pub evidence_bytes_per_sec: u64,
+    pub ssh_dscp: Option<u8>,
+}
+impl Default for Management {
+    fn default() -> Self {
+        Self {
+            poll_ms: 1000,
+            telemetry_bytes_per_sec: 65536,
+            evidence_bytes_per_sec: 262144,
+            ssh_dscp: None,
+        }
+    }
+}
+
+/// Debt pacing permits one RPC immediately, then repays its actual byte cost.
+/// Slow exchanges repay debt naturally; there is no accumulated burst credit.
+#[derive(Default)]
+struct Pacer {
+    next: Option<Instant>,
+}
+impl Pacer {
+    fn ready(&self, now: Instant) -> bool {
+        self.next.is_none_or(|t| now >= t)
+    }
+    fn charge(&mut self, now: Instant, bytes: usize, rate: u64) {
+        let base = self.next.unwrap_or(now).max(now);
+        self.next = Some(base + Duration::from_secs_f64(bytes as f64 / rate as f64));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +107,8 @@ pub struct Config {
     pub stream: Stream,
     pub rpc_timeout_ms: u64,
     pub readiness_timeout_ms: u64,
+    #[serde(default)]
+    pub management: Management,
 }
 
 impl Config {
@@ -89,6 +129,7 @@ impl Config {
             pps: self.stream.pps,
             packets: self.stream.packets,
             drain_ms: self.stream.drain_ms,
+            dscp: self.stream.dscp,
             role,
             session,
             coordinated: true,
@@ -114,6 +155,22 @@ impl Config {
         ensure!(
             (1000..=120000).contains(&self.readiness_timeout_ms),
             "Readiness timeout must be 1000–120000 ms"
+        );
+        ensure!(
+            (100..=30000).contains(&self.management.poll_ms),
+            "Poll interval must be 100–30000 ms"
+        );
+        ensure!(
+            (1024..=100_000_000).contains(&self.management.telemetry_bytes_per_sec),
+            "Telemetry budget must be 1024–100000000 JSON bytes/s"
+        );
+        ensure!(
+            (1024..=100_000_000).contains(&self.management.evidence_bytes_per_sec),
+            "Evidence budget must be 1024–100000000 JSON bytes/s"
+        );
+        ensure!(
+            self.management.ssh_dscp.is_none_or(|d| d <= 63),
+            "SSH DSCP must be 0–63 or null"
         );
         let mut names = HashSet::new();
         let mut targets = HashSet::new();
@@ -210,9 +267,16 @@ pub struct Client {
     replies: mpsc::Receiver<std::result::Result<Response, String>>,
     timeout: Duration,
     pub broken: bool,
+    exchange_bytes: usize,
 }
 impl Client {
-    fn connect(endpoint: &Endpoint, role: Role, logs: &Path, timeout: Duration) -> Result<Self> {
+    fn connect(
+        endpoint: &Endpoint,
+        role: Role,
+        logs: &Path,
+        timeout: Duration,
+        ssh_dscp: Option<u8>,
+    ) -> Result<Self> {
         let role = if role == Role::Sender {
             "sender"
         } else {
@@ -243,8 +307,14 @@ impl Client {
                     "StrictHostKeyChecking=yes",
                     "-o",
                     "ConnectTimeout=5",
-                    host,
                 ]);
+                // OpenSSH numeric IPQoS is the whole DS field, not the 6-bit DSCP.
+                if let Some(dscp) = ssh_dscp {
+                    let tos = u16::from(dscp) << 2;
+                    cmd.args(["-o", &format!("IPQoS={tos} {tos}")]);
+                }
+                // A reused master connection would ignore this connection's IPQoS.
+                cmd.args(["-o", "ControlMaster=no", "-o", "ControlPath=none", host]);
                 let mut args = vec![
                     executable.clone(),
                     "--agent".into(),
@@ -296,6 +366,7 @@ impl Client {
             replies,
             timeout,
             broken: false,
+            exchange_bytes: 0,
         })
     }
     fn call(&mut self, controller: Uuid, operation: Operation) -> Result<Reply> {
@@ -312,6 +383,7 @@ impl Client {
             bytes.len() <= agent::MAX_FRAME,
             "Control request is oversized"
         );
+        self.exchange_bytes = bytes.len();
         let exchange = (|| -> Result<Response> {
             self.input
                 .as_mut()
@@ -322,6 +394,7 @@ impl Client {
                 .recv_timeout(self.timeout)
                 .context("Agent response timed out/disconnected")?
                 .map_err(anyhow::Error::msg)?;
+            self.exchange_bytes += serde_json::to_vec(&response)?.len() + 1;
             ensure!(
                 response.protocol == agent::PROTOCOL && response.id == request.id,
                 "Agent response correlation/protocol mismatch"
@@ -365,6 +438,8 @@ pub struct EndpointView {
     pub attempted: bool,
     pub prepared: bool,
     pub absent: bool,
+    #[serde(default)]
+    pub polled_unix_ms: Option<u64>,
 }
 impl EndpointView {
     fn terminal(&self) -> bool {
@@ -377,6 +452,12 @@ impl EndpointView {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
     pub stream: Stream,
+    #[serde(default)]
+    pub management: Management,
+    #[serde(default)]
+    pub telemetry_json_bytes: u64,
+    #[serde(default)]
+    pub evidence_json_bytes: u64,
     pub controller_id: Uuid,
     pub state: String,
     pub updated_unix_ms: u64,
@@ -423,6 +504,7 @@ pub enum Action {
     Reset,
     Shutdown,
     Configure { stream: Stream },
+    ConfigureManagement { management: Management },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Control {
@@ -503,6 +585,9 @@ struct Runtime {
     shutdown: bool,
     pause: bool,
     abort_reason: Option<String>,
+    polled: Vec<Option<Instant>>,
+    poll_cursor: usize,
+    telemetry_pacer: Pacer,
 }
 
 impl Runtime {
@@ -561,6 +646,7 @@ impl Runtime {
             role,
             &self.root.join("agents"),
             Duration::from_millis(self.config.rpc_timeout_ms),
+            self.config.management.ssh_dscp,
         )?;
         self.clients[i] = Some(client);
         let reply = self.rpc(i, Operation::Hello)?;
@@ -613,8 +699,14 @@ impl Runtime {
             e.attempted = false;
             e.prepared = false;
             e.absent = false;
+            e.polled_unix_ms = None;
         }
         self.reconnect.fill(None);
+        self.polled.fill(None);
+        self.telemetry_pacer = Pacer::default();
+        self.view.management = self.config.management.clone();
+        self.view.telemetry_json_bytes = 0;
+        self.view.evidence_json_bytes = 0;
         self.round = Some(round.clone());
         self.event("PREPARE", serde_json::json!({"receivers":self.config.receivers.iter().map(|e|&e.id).collect::<Vec<_>>(),"digest":round.round_digest}))?;
         self.deadline =
@@ -722,6 +814,26 @@ impl Runtime {
                     self.stop(Some("Controller shutdown".into()));
                 }
             }
+            Action::ConfigureManagement { management } => {
+                ensure!(
+                    ["IDLE", "COMPLETE"].contains(&self.view.state.as_str()),
+                    "Settings are frozen during a run"
+                );
+                let mut next = self.config.clone();
+                next.management = management;
+                next.validate()?;
+                let source: PathBuf = engine::read_json(&self.root.join("source.json"))?;
+                engine::write_json(&source, &next)?;
+                engine::write_json(&self.root.join("config.json"), &next)?;
+                self.config = next;
+                // Reconnect with the newly requested SSH marking before next run.
+                self.clients.iter_mut().for_each(|c| *c = None);
+                for e in &mut self.view.endpoints {
+                    e.connected = false;
+                }
+                self.reconnect.fill(None);
+                self.view.message = "Management settings saved for the next run".into();
+            }
             Action::Configure { stream } => {
                 ensure!(
                     ["IDLE", "COMPLETE"].contains(&self.view.state.as_str()),
@@ -745,13 +857,40 @@ impl Runtime {
         }
         let round = self.round.clone().context("Active state has no manifest")?;
         let run = round.session.run_id;
-        for i in 0..self.view.endpoints.len() {
+        let routine = ["RUNNING", "PAUSED"].contains(&self.view.state.as_str());
+        let count = self.view.endpoints.len();
+        let cursor = self.poll_cursor;
+        for step in 0..count {
+            let i = (cursor + step) % count;
             if !self.view.endpoints[i].attempted {
+                continue;
+            }
+            if routine
+                && (!self.telemetry_pacer.ready(Instant::now())
+                    || self.polled[i].is_some_and(|t| {
+                        t.elapsed() < Duration::from_millis(self.config.management.poll_ms)
+                    }))
+            {
                 continue;
             }
             let result = (|| -> Result<()> {
                 self.connect(i)?;
-                match self.rpc(i, Operation::Status { run })? {
+                self.polled[i] = Some(Instant::now());
+                self.view.endpoints[i].polled_unix_ms = Some(engine::now_ms());
+                let reply = self.rpc(i, Operation::Status { run });
+                if let Some(client) = &self.clients[i] {
+                    let bytes = client.exchange_bytes;
+                    if routine {
+                        self.view.telemetry_json_bytes += bytes as u64;
+                        self.telemetry_pacer.charge(
+                            Instant::now(),
+                            bytes,
+                            self.config.management.telemetry_bytes_per_sec,
+                        );
+                    }
+                }
+                self.poll_cursor = (i + 1) % count;
+                match reply? {
                     Reply::Status(status) => {
                         let Status {
                             snapshot,
@@ -892,6 +1031,7 @@ impl Runtime {
         let dir = self.root.join("rounds").join(run.to_string());
         self.view.message = "Collecting complete endpoint evidence".into();
         self.publish()?;
+        let mut evidence_pacer = Pacer::default();
         let mut reports = Vec::new();
         let mut evidence_errors = Vec::new();
         for i in 0..self.view.endpoints.len() {
@@ -909,6 +1049,10 @@ impl Runtime {
                 let mut hash = None;
                 let mut size = None;
                 loop {
+                    while !evidence_pacer.ready(Instant::now()) {
+                        self.publish()?;
+                        thread::sleep(Duration::from_millis(50));
+                    }
                     let Reply::Chunk {
                         offset,
                         total,
@@ -924,6 +1068,14 @@ impl Runtime {
                     else {
                         bail!("Invalid evidence reply");
                     };
+                    let cost = self.clients[i].as_ref().map_or(0, |c| c.exchange_bytes);
+                    self.view.evidence_json_bytes += cost as u64;
+                    self.event("EVIDENCE_CHUNK", serde_json::json!({"endpoint":id,"offset":offset,"total":total,"json_bytes":cost}))?;
+                    evidence_pacer.charge(
+                        Instant::now(),
+                        cost,
+                        self.config.management.evidence_bytes_per_sec,
+                    );
                     ensure!(
                         offset == bytes.len() && total <= 512 * 1024 * 1024 && !data.is_empty(),
                         "Invalid evidence chunk"
@@ -1079,10 +1231,14 @@ pub fn run(root: &Path) -> Result<()> {
             attempted: false,
             prepared: false,
             absent: false,
+            polled_unix_ms: None,
         })
         .collect();
     let view = old.clone().unwrap_or(View {
         stream: config.stream.clone(),
+        management: config.management.clone(),
+        telemetry_json_bytes: 0,
+        evidence_json_bytes: 0,
         controller_id,
         state: "IDLE".into(),
         updated_unix_ms: engine::now_ms(),
@@ -1110,6 +1266,9 @@ pub fn run(root: &Path) -> Result<()> {
         shutdown: false,
         pause: false,
         abort_reason: None,
+        polled: vec![None; count],
+        poll_cursor: 0,
+        telemetry_pacer: Pacer::default(),
     };
     if let Some(run) = runtime.view.run_id {
         runtime.round = Some(engine::read_json(
@@ -1212,10 +1371,70 @@ mod tests {
                 pps: 100,
                 packets: 7,
                 drain_ms: 500,
+                dscp: 0,
             },
             rpc_timeout_ms: 1000,
             readiness_timeout_ms: 5000,
+            management: Management::default(),
         }
+    }
+    #[test]
+    fn pacing_is_aggregate_and_does_not_accumulate_idle_burst_credit() {
+        let now = Instant::now();
+        let mut p = Pacer::default();
+        assert!(p.ready(now));
+        p.charge(now, 2048, 1024);
+        assert!(!p.ready(now + Duration::from_millis(1999)));
+        assert!(p.ready(now + Duration::from_secs(2)));
+        // Another endpoint shares the same debt, not its own full rate.
+        p.charge(now, 1024, 1024);
+        assert!(!p.ready(now + Duration::from_millis(2999)));
+        let later = now + Duration::from_secs(60);
+        p.charge(later, 1024, 1024);
+        assert!(!p.ready(later + Duration::from_millis(999)));
+    }
+    #[test]
+    fn management_defaults_and_invalid_rates_and_dscp() {
+        let c = config();
+        let mut json = serde_json::to_value(&c).unwrap();
+        json.as_object_mut().unwrap().remove("management");
+        json["stream"].as_object_mut().unwrap().remove("dscp");
+        let old: Config = serde_json::from_value(json).unwrap();
+        assert_eq!(old.management, Management::default());
+        assert_eq!(old.stream.dscp, 0);
+        for (poll, telemetry, evidence, dscp) in [
+            (0, 1024, 1024, None),
+            (1000, 0, 1024, None),
+            (1000, 1024, 0, None),
+            (1000, 1024, 1024, Some(64)),
+        ] {
+            let mut invalid = c.clone();
+            invalid.management = Management {
+                poll_ms: poll,
+                telemetry_bytes_per_sec: telemetry,
+                evidence_bytes_per_sec: evidence,
+                ssh_dscp: dscp,
+            };
+            assert!(invalid.validate().is_err());
+        }
+        let mut invalid = c;
+        invalid.stream.dscp = 64;
+        assert!(invalid.validate().is_err());
+    }
+    #[test]
+    fn multicast_dscp_is_part_of_the_shared_session() {
+        let mut c = config();
+        c.stream.dscp = 34;
+        let round = Round::new(Uuid::new_v4(), c).unwrap();
+        assert_eq!(round.session.dscp, 34);
+        let mut rx = round.config.profile(
+            &round.config.receivers[0],
+            Role::Receiver,
+            Some(round.session),
+        );
+        assert!(rx.validate().is_ok());
+        rx.dscp = 0;
+        assert!(rx.validate().is_err());
     }
     #[test]
     fn registry_rejects_duplicate_identity_and_unsafe_transport_arguments() {

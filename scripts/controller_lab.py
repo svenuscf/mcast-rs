@@ -7,6 +7,7 @@ No standalone mcast-rs-tx/rx containers are changed.
 import copy
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -21,7 +22,12 @@ DATA = ROOT / "lab-state/controller-lab"
 BIN = DATA / "bin/mcast-rs"
 NETWORK = "mcast-rs-controller"
 NODES = {"tx": "mcast-rs-ctl-tx", "rx1": "mcast-rs-ctl-rx1", "rx2": "mcast-rs-ctl-rx2"}
-IMAGE = "mcast-rs:controller"
+PREFIX = os.environ.get("MCAST_LAB_PREFIX")
+if PREFIX:
+    assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}", PREFIX), "Unsafe lab prefix"
+    NETWORK = PREFIX
+    NODES = {node: f"{PREFIX}-{node}" for node in NODES}
+IMAGE = os.environ.get("MCAST_LAB_IMAGE", "mcast-rs:controller")
 LABEL = "io.mcast-rs.controller-lab=v1"
 
 

@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 pub const MAX_FRAME: usize = 512 * 1024;
 pub const CHUNK_BYTES: usize = 32 * 1024;
 

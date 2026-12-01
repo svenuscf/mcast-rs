@@ -3,13 +3,16 @@
 A Rust multicast test instrument with an interactive terminal UI, continuing
 [Chun Fung Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
 
-**Status: coordinated diagnostic prototype (0.2).** The project name is provisional.
+**Status: coordinated diagnostic prototype (0.3).** The project name is provisional.
 This repository was initialized on 1 December 2026. Distributed acceptance and
 qualified timing are still planned work.
 
 The [controller workflow](docs/CONTROLLER.md) now manages one sender and a fixed
 receiver registry: readiness-gated Start, coordinated Pause/Stop/Reset, automatic
-receiver finalization, and checksummed result collection. Existing standalone
+receiver finalization, and checksummed result collection. Version 0.3 adds a
+Management page for polling/bandwidth budgets, multicast DSCP, optional SSH
+marking, and paced evidence collection. See the guide for the limits of these
+application traffic budgets. Existing standalone
 modes remain available. The controller is deployed in its own clab-ubuntu Docker
 lab; it does not replace the original sender/receiver lab.
 

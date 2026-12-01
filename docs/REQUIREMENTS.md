@@ -258,3 +258,20 @@ not imply they already exist.
 12. Baseline distributed test: 1,000,000 packets to 1,000 declared independent
     endpoints at an agreed PPS/payload, with topology and instrument qualification
     retained. This is a release gate for claiming the original customer target.
+
+## Implemented management traffic controls (0.3)
+
+- Configure per-endpoint minimum polling interval and an aggregate JSON-byte
+  budget for routine telemetry, without reducing endpoint sequence tracking.
+- Keep readiness, Pause, Stop and shutdown checks independent of telemetry debt.
+- Pace post-run evidence transfers across the entire registry, retaining complete
+  checksummed results and publishing the controller heartbeat during waits.
+- Freeze multicast DSCP and management policy in each run manifest. Expose stream
+  DSCP in Setup and management policy on a separate page; retain a minimal Live.
+- Distinguish requested markings, observed packet markings and provisioned network
+  queues. Do not claim a hard wire-rate cap from JSON-byte accounting.
+- Report endpoint poll age. A small budget may make the UI update slowly; it must
+  not change loss accounting or imply clock-qualified acceptance.
+- Document that SSH client marking is one direction and the current connection
+  also carries evidence. Independent bulk marking, physical deployment and
+  congestion/scale qualification remain future work.

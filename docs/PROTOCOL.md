@@ -3,7 +3,9 @@
 Version 1, diagnostic scope. This is independent of the historical Java wire
 format; Java/Rust interoperability is not currently supported.
 
-Controller mode in 0.2 retains this data format. Its management protocol is
+Controller mode in 0.3 retains this data format. Agent management protocol 2
+adds an explicitly frozen multicast DSCP field to shared profiles/sessions; it
+rejects older agents before sender release. Its management protocol is
 separate JSON-line RPC over authenticated SSH or a local process/Docker channel.
 Managed senders create their socket and enter ARMED without sending. GO is only
 issued after every required receiver reports joined membership for the frozen

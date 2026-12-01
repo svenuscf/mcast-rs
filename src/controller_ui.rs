@@ -1,5 +1,5 @@
 use crate::{
-    controller::{self, Action, Config, Stream, View},
+    controller::{self, Action, Config, Management, Stream, View},
     engine,
 };
 use anyhow::{Result, bail};
@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "Multicast group",
     "UDP port",
     "Payload bytes",
@@ -25,6 +25,7 @@ const FIELDS: [&str; 7] = [
     "Packet count",
     "TTL",
     "Drain milliseconds",
+    "Multicast DSCP (0–63)",
 ];
 struct App {
     root: PathBuf,
@@ -33,14 +34,25 @@ struct App {
     page: u8,
     selected: usize,
     draft: Stream,
+    management: Management,
     editing: Option<String>,
     notice: Option<String>,
     scroll: u16,
 }
 
 impl App {
-    fn values(&self) -> [String; 7] {
-        [
+    fn values(&self) -> Vec<String> {
+        if self.page == 4 {
+            return vec![
+                self.management.poll_ms.to_string(),
+                self.management.telemetry_bytes_per_sec.to_string(),
+                self.management.evidence_bytes_per_sec.to_string(),
+                self.management
+                    .ssh_dscp
+                    .map_or("default".into(), |d| d.to_string()),
+            ];
+        }
+        vec![
             self.draft.group.to_string(),
             self.draft.port.to_string(),
             self.draft.payload_bytes.to_string(),
@@ -48,9 +60,25 @@ impl App {
             self.draft.packets.to_string(),
             self.draft.ttl.to_string(),
             self.draft.drain_ms.to_string(),
+            self.draft.dscp.to_string(),
         ]
     }
     fn edit(&mut self, text: &str) -> Result<()> {
+        if self.page == 4 {
+            match self.selected {
+                0 => self.management.poll_ms = text.parse()?,
+                1 => self.management.telemetry_bytes_per_sec = text.parse()?,
+                2 => self.management.evidence_bytes_per_sec = text.parse()?,
+                _ => {
+                    self.management.ssh_dscp = if text.trim() == "default" {
+                        None
+                    } else {
+                        Some(text.parse()?)
+                    }
+                }
+            }
+            return Ok(());
+        }
         match self.selected {
             0 => self.draft.group = text.parse()?,
             1 => self.draft.port = text.parse()?,
@@ -58,7 +86,8 @@ impl App {
             3 => self.draft.pps = text.parse()?,
             4 => self.draft.packets = text.parse()?,
             5 => self.draft.ttl = text.parse()?,
-            _ => self.draft.drain_ms = text.parse()?,
+            6 => self.draft.drain_ms = text.parse()?,
+            _ => self.draft.dscp = text.parse()?,
         }
         Ok(())
     }
@@ -115,7 +144,17 @@ impl App {
         );
         let mut style = Style::default();
         let body = match self.page {
-            2 => {
+            2 | 4 => {
+                let fields = if self.page == 4 {
+                    &[
+                        "Poll milliseconds",
+                        "Telemetry JSON B/s",
+                        "Evidence JSON B/s",
+                        "SSH DSCP / default",
+                    ][..]
+                } else {
+                    &FIELDS[..]
+                };
                 let mut lines = self
                     .values()
                     .iter()
@@ -124,7 +163,7 @@ impl App {
                         format!(
                             " {} {:22} {}",
                             if i == self.selected { ">" } else { " " },
-                            FIELDS[i],
+                            fields[i],
                             if i == self.selected {
                                 self.editing.as_deref().unwrap_or(v)
                             } else {
@@ -138,6 +177,13 @@ impl App {
                     " Enter edit · w Apply for next run".into(),
                     " Endpoint registration is fixed in the controller config.".into(),
                 ]);
+                if self.page == 4 {
+                    lines.extend([
+                        " Rates pace JSON payloads; SSH wire overhead is extra.".into(),
+                        " Readiness, Stop and Pause bypass telemetry pacing.".into(),
+                        " SSH marking applies to client outbound traffic only.".into(),
+                    ]);
+                }
                 lines.join("\n")
             }
             3 => {
@@ -152,6 +198,14 @@ impl App {
                         format!("Run: {:?}", s.run_id),
                         format!("Delivery: {} · Overall: {}", s.delivery, s.overall),
                         format!("Saved report: {:?}", s.report),
+                        format!(
+                            "Data DSCP: {} · polling >= {} ms",
+                            s.stream.dscp, s.management.poll_ms
+                        ),
+                        format!(
+                            "JSON bytes: telemetry={} evidence={}",
+                            s.telemetry_json_bytes, s.evidence_json_bytes
+                        ),
                         String::new(),
                     ]);
                     for e in &s.endpoints {
@@ -162,6 +216,12 @@ impl App {
                             if e.connected { "connected" } else { "offline" },
                             e.status.as_ref().map_or("unprepared", |s| s.state.as_str())
                         ));
+                        if let Some(polled) = e.polled_unix_ms {
+                            lines.push(format!(
+                                "  last poll {} ms ago",
+                                engine::now_ms().saturating_sub(polled)
+                            ));
+                        }
                         if let Some(status) = &e.status {
                             lines.push(format!(
                                 "  sent={} received={} gap={:?}",
@@ -275,6 +335,7 @@ impl App {
                         .title(match self.page {
                             2 => " SETUP ",
                             3 => " DETAILS ",
+                            4 => " MANAGEMENT ",
                             _ => " COORDINATED RUN ",
                         }),
                 ),
@@ -291,9 +352,7 @@ impl App {
                     "▶ s Start   Ⅱ p Pause/resume   ■ x Stop   ↺ r Reset   q Detach",
                     Style::default().add_modifier(Modifier::BOLD),
                 )),
-                Line::from(
-                    "1 Live   2 Setup   3 Details   ·   Reset creates a fresh shared session",
-                ),
+                Line::from("1 Live   2 Setup   3 Details   4 Management"),
                 Line::from(message),
             ]),
             rows[3],
@@ -329,6 +388,7 @@ pub fn attach(root: &Path) -> Result<()> {
     let mut app = App {
         root: root.into(),
         draft: config.stream.clone(),
+        management: config.management.clone(),
         config,
         snapshot: None,
         page: 1,
@@ -386,19 +446,26 @@ pub fn attach(root: &Path) -> Result<()> {
                 }
                 KeyCode::Char('2') => {
                     app.page = 2;
+                    app.selected = 0;
                     app.draft = app.config.stream.clone();
+                    None
+                }
+                KeyCode::Char('4') => {
+                    app.page = 4;
+                    app.selected = 0;
+                    app.management = app.config.management.clone();
                     None
                 }
                 KeyCode::Char('3') => {
                     app.page = 3;
                     None
                 }
-                KeyCode::Down if app.page == 2 => {
-                    app.selected = (app.selected + 1) % 7;
+                KeyCode::Down if app.page == 2 || app.page == 4 => {
+                    app.selected = (app.selected + 1) % app.values().len();
                     None
                 }
-                KeyCode::Up if app.page == 2 => {
-                    app.selected = (app.selected + 6) % 7;
+                KeyCode::Up if app.page == 2 || app.page == 4 => {
+                    app.selected = (app.selected + app.values().len() - 1) % app.values().len();
                     None
                 }
                 KeyCode::Down if app.page == 3 => {
@@ -409,10 +476,13 @@ pub fn attach(root: &Path) -> Result<()> {
                     app.scroll = app.scroll.saturating_sub(1);
                     None
                 }
-                KeyCode::Enter if app.page == 2 => {
+                KeyCode::Enter if app.page == 2 || app.page == 4 => {
                     app.editing = Some(app.values()[app.selected].clone());
                     None
                 }
+                KeyCode::Char('w') if app.page == 4 => Some(Action::ConfigureManagement {
+                    management: app.management.clone(),
+                }),
                 KeyCode::Char('w') if app.page == 2 => Some(Action::Configure {
                     stream: app.draft.clone(),
                 }),
@@ -423,7 +493,10 @@ pub fn attach(root: &Path) -> Result<()> {
                 _ => None,
             };
             if let Some(action) = action {
-                let configure = matches!(action, Action::Configure { .. });
+                let configure = matches!(
+                    action,
+                    Action::Configure { .. } | Action::ConfigureManagement { .. }
+                );
                 match controller::submit(root, action) {
                     Ok(_) => {
                         app.notice = None;

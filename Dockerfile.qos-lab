@@ -1,0 +1,8 @@
+# Test-only SSH servers, on isolated Docker networks with no published ports.
+ARG BASE=mcast-rs:management
+FROM ${BASE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
+ENTRYPOINT ["sleep"]
+CMD ["infinity"]
