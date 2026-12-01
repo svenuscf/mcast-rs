@@ -44,6 +44,14 @@ def read_json(path):
         return None
 
 
+def completion_timeout(profile):
+    # Hosted macOS timer coalescing can stretch pacing well beyond the nominal
+    # count/PPS duration. This is a functional delivery check, not a pacing
+    # qualification. Keep all packet/loss assertions and bound the wait.
+    nominal = profile["packets"] / profile["pps"]
+    return max(15, nominal * 5 + profile["drain_ms"] / 1000 + 5)
+
+
 def open_ui(*args):
     pid, fd = pty.fork()
     if pid == 0:
@@ -123,7 +131,8 @@ def main():
     os.write(fd, b"s")
     wait_for(lambda: (s := read_json(run_dir / "snapshot.json")) and s["state"] == "RUNNING", fd=fd)
     close_ui(pid, fd)
-    result = wait_for(lambda: read_json(run_dir / "result.json"))
+    result = wait_for(lambda: read_json(run_dir / "result.json"),
+                      timeout=completion_timeout(read_json(manifest_path)["profile"]))
     assert result["sent"] == 400 and result["counters"]["unique"] == 400, result
     assert result["delivery"] == "COMPLETE" and result["overall"] == "INCONCLUSIVE", result
     assert result["pause_count"] == 1 and result["first_gap_sequence"] is None, result
@@ -182,7 +191,8 @@ def main():
     previous = read_json(reset_dir / "result.json")
     assert previous["stop_reason"] == "RESET" and previous["sent"] < 400, previous
     assert read_json(next_dir / "manifest.json")["run_id"] != previous["run_id"]
-    new_result = wait_for(lambda: read_json(next_dir / "result.json"))
+    new_result = wait_for(lambda: read_json(next_dir / "result.json"),
+                          timeout=completion_timeout(read_json(next_dir / "manifest.json")["profile"]))
     assert new_result["sent"] == 400 and new_result["counters"]["unique"] == 400, new_result
     assert new_result["first_gap_sequence"] is None and new_result["pause_count"] == 0, new_result
     pid, fd = open_ui("--attach", reset_dir)
