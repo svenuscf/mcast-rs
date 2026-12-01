@@ -1,5 +1,6 @@
 use crate::{
     controller::{self, Action, Config, Management, Stream, View},
+    endpoint_ui::{self, Form, Rates},
     engine,
 };
 use anyhow::{Result, bail};
@@ -9,7 +10,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
     io::IsTerminal,
@@ -38,6 +39,9 @@ struct App {
     editing: Option<String>,
     notice: Option<String>,
     scroll: u16,
+    endpoint_selected: usize,
+    endpoint_form: Option<(usize, Form)>,
+    rates: Rates,
 }
 
 impl App {
@@ -91,6 +95,119 @@ impl App {
         }
         Ok(())
     }
+    fn draw_endpoints(&self, f: &mut Frame, area: ratatui::layout::Rect) {
+        let mut rows = vec![
+            Row::new(vec![
+                "controller".into(),
+                "CONTROL".into(),
+                "this host".into(),
+                self.snapshot.as_ref().map_or("OPENING".into(), |s| {
+                    if engine::now_ms().saturating_sub(s.updated_unix_ms) > 5000 {
+                        "STALE".into()
+                    } else {
+                        s.state.clone()
+                    }
+                }),
+                "—".into(),
+                "—".into(),
+            ])
+            .style(Style::default().fg(Color::Yellow)),
+        ];
+        for (i, endpoint) in self.config.endpoints().iter().enumerate() {
+            let observed = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.endpoints.iter().find(|e| e.id == endpoint.id));
+            let state = observed.map_or("CONNECTING", |e| {
+                if e.error.is_some() {
+                    "ERROR"
+                } else if !e.connected {
+                    "OFFLINE"
+                } else {
+                    e.status.as_ref().map_or("READY", |s| s.state.as_str())
+                }
+            });
+            let count = observed
+                .and_then(|e| e.status.as_ref())
+                .map_or("—".into(), |s| {
+                    if i == 0 { s.sent } else { s.counters.unique }.to_string()
+                });
+            let gap = observed
+                .and_then(|e| e.status.as_ref())
+                .is_some_and(|s| s.first_gap_sequence.is_some() || s.delivery == "FAIL");
+            rows.push(
+                Row::new(vec![
+                    Cell::from(endpoint.id.clone()),
+                    Cell::from(if i == 0 { "SENDER" } else { "RECEIVER" }),
+                    Cell::from(endpoint_ui::target(endpoint)),
+                    Cell::from(state),
+                    Cell::from(count),
+                    Cell::from(self.rates.get(&endpoint.id)),
+                ])
+                .style(Style::default().fg(if gap {
+                    Color::Red
+                } else if i == 0 {
+                    Color::Cyan
+                } else {
+                    Color::Magenta
+                })),
+            );
+        }
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(11),
+                Constraint::Length(8),
+                Constraint::Min(10),
+                Constraint::Length(11),
+                Constraint::Length(9),
+                Constraint::Length(7),
+            ],
+        )
+        .header(
+            Row::new([
+                "NAME",
+                "ROLE",
+                "MANAGEMENT TARGET",
+                "STATE",
+                "PACKETS",
+                "PPS",
+            ])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" ENDPOINTS · packet rates use endpoint samples "),
+        )
+        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        f.render_stateful_widget(
+            table,
+            area,
+            &mut TableState::default().with_selected(Some(self.endpoint_selected + 1)),
+        );
+    }
+    fn registry_action(
+        &self,
+        index: usize,
+        endpoint: Option<controller::Endpoint>,
+    ) -> Result<Action> {
+        let mut config = self.config.clone();
+        match (index, endpoint) {
+            (0, Some(e)) => config.sender = e,
+            (0, None) => bail!("A stream needs one sender; edit its endpoint instead"),
+            (i, Some(e)) if i > config.receivers.len() => config.receivers.push(e),
+            (i, Some(e)) => config.receivers[i - 1] = e,
+            (i, None) => {
+                config.receivers.remove(i - 1);
+            }
+        }
+        config.validate()?;
+        Ok(Action::ConfigureEndpoints {
+            sender: config.sender,
+            receivers: config.receivers,
+        })
+    }
     fn draw(&self, f: &mut Frame) {
         let stream = if self.page == 2 {
             &self.config.stream
@@ -126,24 +243,42 @@ impl App {
             .block(Block::default().borders(Borders::ALL).title(" mcast-rs ")),
             rows[0],
         );
-        f.render_widget(
-            Paragraph::new(format!(
-                " {}:{}   ·   {} packets   ·   {} PPS\n Receivers: {}",
-                stream.group,
-                stream.port,
-                stream.packets,
-                stream.pps,
+        let endpoint_context = if self.page == 5 {
+            let endpoints = self.config.endpoints();
+            let e = endpoints[self.endpoint_selected.min(endpoints.len() - 1)];
+            let age = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.endpoints.iter().find(|v| v.id == e.id))
+                .and_then(|v| v.last_contact_unix_ms)
+                .map_or("not contacted".into(), |t| {
+                    format!("contact {} ms ago", engine::now_ms().saturating_sub(t))
+                });
+            format!(
+                "Selected: {} · multicast {} on {} · {}",
+                e.id, e.source, e.interface, age
+            )
+        } else {
+            format!(
+                "Receivers: {}",
                 self.config
                     .receivers
                     .iter()
                     .map(|e| e.id.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
+            )
+        };
+        f.render_widget(
+            Paragraph::new(format!(
+                " {}:{}   ·   {} packets   ·   {} PPS\n {}",
+                stream.group, stream.port, stream.packets, stream.pps, endpoint_context
             )),
             rows[1],
         );
         let mut style = Style::default();
         let body = match self.page {
+            5 => self.endpoint_form.as_ref().map_or(String::new(), |(_, form)| format!("{}\n\n Enter edit · arrows select · w Save · Esc cancel\n SSH host is management; IPv4/interface carry multicast.", form.lines(&endpoint_ui::FIELDS))),
             2 | 4 => {
                 let fields = if self.page == 4 {
                     &[
@@ -175,7 +310,7 @@ impl App {
                 lines.extend([
                     String::new(),
                     " Enter edit · w Apply for next run".into(),
-                    " Endpoint registration is fixed in the controller config.".into(),
+                    " 5 Endpoints: add/edit receivers or change the sender.".into(),
                 ]);
                 if self.page == 4 {
                     lines.extend([
@@ -319,28 +454,33 @@ impl App {
                 }
             }
         };
-        f.render_widget(
-            Paragraph::new(body)
-                .alignment(if self.page == 1 {
-                    Alignment::Center
-                } else {
-                    Alignment::Left
-                })
-                .style(style)
-                .wrap(Wrap { trim: false })
-                .scroll((if self.page == 3 { self.scroll } else { 0 }, 0))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(match self.page {
-                            2 => " SETUP ",
-                            3 => " DETAILS ",
-                            4 => " MANAGEMENT ",
-                            _ => " COORDINATED RUN ",
-                        }),
-                ),
-            rows[2],
-        );
+        if self.page == 5 && self.endpoint_form.is_none() {
+            self.draw_endpoints(f, rows[2]);
+        } else {
+            f.render_widget(
+                Paragraph::new(body)
+                    .alignment(if self.page == 1 {
+                        Alignment::Center
+                    } else {
+                        Alignment::Left
+                    })
+                    .style(style)
+                    .wrap(Wrap { trim: false })
+                    .scroll((if self.page == 3 { self.scroll } else { 0 }, 0))
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(match self.page {
+                                2 => " SETUP ",
+                                3 => " DETAILS ",
+                                4 => " MANAGEMENT ",
+                                5 => " ENDPOINT CONFIGURATION ",
+                                _ => " COORDINATED RUN ",
+                            }),
+                    ),
+                rows[2],
+            );
+        }
         let message = self
             .notice
             .as_deref()
@@ -349,10 +489,18 @@ impl App {
         f.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
-                    "▶ s Start   Ⅱ p Pause/resume   ■ x Stop   ↺ r Reset   q Detach",
+                    if self.endpoint_form.is_some() {
+                        "Enter edit · ↑/↓ select · w Save · Esc cancel"
+                    } else {
+                        "▶ s Start   Ⅱ p Pause/resume   ■ x Stop   ↺ r Reset   q Detach"
+                    },
                     Style::default().add_modifier(Modifier::BOLD),
                 )),
-                Line::from("1 Live   2 Setup   3 Details   4 Management"),
+                Line::from(if self.page == 5 {
+                    "a Add receiver · e Edit selected · d Remove receiver · ↑/↓ Select"
+                } else {
+                    "1 Live   2 Setup   3 Details   4 Management   5 Endpoints"
+                }),
                 Line::from(message),
             ]),
             rows[3],
@@ -396,10 +544,14 @@ pub fn attach(root: &Path) -> Result<()> {
         editing: None,
         notice: None,
         scroll: 0,
+        endpoint_selected: 0,
+        endpoint_form: None,
+        rates: Rates::default(),
     };
     ratatui::run(|terminal| -> Result<()> {
         loop {
             if let Ok(s) = engine::read_json::<View>(&root.join("snapshot.json")) {
+                app.rates.update(&s);
                 app.snapshot = Some(s);
             }
             if let Ok(c) = engine::read_json::<Config>(&root.join("config.json")) {
@@ -417,6 +569,24 @@ pub fn attach(root: &Path) -> Result<()> {
             }
             if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 return Ok(());
+            }
+            if let Some((index, mut form)) = app.endpoint_form.take() {
+                if key.code == KeyCode::Char('w') && form.editing.is_none() {
+                    let result = form
+                        .build_endpoint()
+                        .and_then(|endpoint| app.registry_action(index, Some(endpoint)))
+                        .and_then(|action| controller::submit(root, action));
+                    match result {
+                        Ok(_) => app.notice = None,
+                        Err(e) => {
+                            app.notice = Some(format!("{e:#}"));
+                            app.endpoint_form = Some((index, form));
+                        }
+                    }
+                } else if !form.key(key.code) {
+                    app.endpoint_form = Some((index, form));
+                }
+                continue;
             }
             if let Some(mut text) = app.editing.take() {
                 match key.code {
@@ -449,6 +619,59 @@ pub fn attach(root: &Path) -> Result<()> {
                     app.selected = 0;
                     app.draft = app.config.stream.clone();
                     None
+                }
+                KeyCode::Char('5') => {
+                    app.page = 5;
+                    app.endpoint_selected = 0;
+                    app.notice = None;
+                    None
+                }
+                KeyCode::Down if app.page == 5 => {
+                    app.endpoint_selected =
+                        (app.endpoint_selected + 1) % (app.config.receivers.len() + 1);
+                    None
+                }
+                KeyCode::Up if app.page == 5 => {
+                    app.endpoint_selected = (app.endpoint_selected + app.config.receivers.len())
+                        % (app.config.receivers.len() + 1);
+                    None
+                }
+                KeyCode::Char('a') if app.page == 5 => {
+                    let mut endpoint = app.config.receivers.last().unwrap().clone();
+                    let mut number = app.config.receivers.len() + 1;
+                    while app
+                        .config
+                        .endpoints()
+                        .iter()
+                        .any(|e| e.id == format!("rx{number}"))
+                    {
+                        number += 1;
+                    }
+                    endpoint.id = format!("rx{number}");
+                    app.endpoint_form =
+                        Some((app.config.receivers.len() + 1, Form::endpoint(&endpoint)));
+                    None
+                }
+                KeyCode::Char('e') if app.page == 5 => {
+                    app.endpoint_selected = app.endpoint_selected.min(app.config.receivers.len());
+                    app.endpoint_form = Some((
+                        app.endpoint_selected,
+                        Form::endpoint(app.config.endpoints()[app.endpoint_selected]),
+                    ));
+                    None
+                }
+                KeyCode::Char('d') if app.page == 5 => {
+                    app.endpoint_selected = app.endpoint_selected.min(app.config.receivers.len());
+                    match app.registry_action(app.endpoint_selected, None) {
+                        Ok(action) => {
+                            app.endpoint_selected = app.endpoint_selected.saturating_sub(1);
+                            Some(action)
+                        }
+                        Err(e) => {
+                            app.notice = Some(e.to_string());
+                            None
+                        }
+                    }
                 }
                 KeyCode::Char('4') => {
                     app.page = 4;
@@ -495,7 +718,9 @@ pub fn attach(root: &Path) -> Result<()> {
             if let Some(action) = action {
                 let configure = matches!(
                     action,
-                    Action::Configure { .. } | Action::ConfigureManagement { .. }
+                    Action::Configure { .. }
+                        | Action::ConfigureManagement { .. }
+                        | Action::ConfigureEndpoints { .. }
                 );
                 match controller::submit(root, action) {
                     Ok(_) => {

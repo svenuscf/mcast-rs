@@ -1,6 +1,9 @@
 pub mod agent;
+pub mod console;
+pub mod console_ui;
 pub mod controller;
 pub mod controller_ui;
+pub mod endpoint_ui;
 pub mod engine;
 pub mod profile;
 pub mod protocol;

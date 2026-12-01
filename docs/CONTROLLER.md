@@ -1,6 +1,7 @@
 # Coordinated multicast controller
 
-Version 0.2 adds one control window for a sender and a fixed set of receivers.
+Version 0.4 provides a control window for one sender and a receiver registry.
+For multiple senders, use the [multi-stream console](CONSOLE.md).
 The standalone modes remain available. No manual session-file exchange is
 needed in managed mode.
 
@@ -37,30 +38,30 @@ diagnostic result, not the original 1,000-receiver / 10 ms qualification.
 
 The controller has a separate internal bridge and three new containers. The
 existing `mcast-rs-tx` / `mcast-rs-rx` standalone lab and earlier 0.2 controller
-lab are unchanged. Version 0.3 is staged separately under
-`/home/svenus/mcast-rs-management` with the `mcast-rs-v03-*` containers.
+lab and the 0.3 management lab are unchanged. Version 0.4 is staged separately under
+`/home/svenus/mcast-rs-console` with the `mcast-rs-v04-*` containers.
 
 Open the controller from your Mac:
 
 ```sh
-ssh -t svenus@192.168.12.244 'cd /home/svenus/mcast-rs-management && lab-state/controller-lab/bin/mcast-rs --controller lab-state/controller-lab/controller.json'
+ssh -t svenus@192.168.12.244 'cd /home/svenus/mcast-rs-console && lab-state/controller-lab/bin/mcast-rs --controller lab-state/controller-lab/controller.json'
 ```
 
 Open optional read-only endpoint monitors after the controller registers its
 agents:
 
 ```sh
-ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v03-tx mcast-rs --watch-agent /work/agent-runs'
-ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v03-rx1 mcast-rs --watch-agent /work/agent-runs'
-ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v03-rx2 mcast-rs --watch-agent /work/agent-runs'
+ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v04-tx mcast-rs --watch-agent /work/agent-runs'
+ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v04-rx1 mcast-rs --watch-agent /work/agent-runs'
+ssh -t svenus@192.168.12.244 'docker exec -it mcast-rs-v04-rx2 mcast-rs --watch-agent /work/agent-runs'
 ```
 
 Use the controller's **s/p/x/r** controls; monitors follow the current session
 automatically and do not expose competing controls. Reset clears health only
 for the new session; every prior run remains saved.
 
-For scripts targeting this staged lab, set `MCAST_LAB_PREFIX=mcast-rs-v03` and
-`MCAST_LAB_IMAGE=mcast-rs:management`. Other lab setups can use their own prefix;
+For scripts targeting this staged lab, set `MCAST_LAB_PREFIX=mcast-rs-v04` and
+`MCAST_LAB_IMAGE=mcast-rs:console`. Other lab setups can use their own prefix;
 the historical default names are retained when these variables are absent.
 
 The default profile is 10,000 packets at 200 PPS, a 256-byte UDP payload, group
@@ -70,9 +71,10 @@ namespaces. This is a software-bridge lab, not a physical or routed-PIM test.
 ## Configuration and authenticated transport
 
 A controller config registers one sender and one or more receivers by unique ID,
-local interface/address, transport, and dedicated agent state directory. The
-registry is fixed for the controller's lifetime; each round stores its own
-immutable config, session, and digest. The lab generator writes an example to
+local interface/address, transport, and dedicated agent state directory.
+**5 Endpoints** adds/edits/removes receivers or changes the sender between tests.
+Each running test freezes its registry, config, session and digest; replacing
+the idle registry preserves prior reports and archives the old registration. The lab generator writes an example to
 `lab-state/controller-lab/controller.json`.
 
 Transport choices:
@@ -93,7 +95,7 @@ the surrounding endpoint definition):
 {
   "kind": "ssh",
   "host": "svenus@192.168.12.244",
-  "container": "mcast-rs-v03-rx1",
+  "container": "mcast-rs-v04-rx1",
   "executable": "mcast-rs",
   "root": "/work/remote-agent"
 }

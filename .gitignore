@@ -6,3 +6,5 @@
 /session.json
 /lab-state/
 __pycache__/
+/console.json
+/console-*/

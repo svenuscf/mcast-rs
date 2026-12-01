@@ -18,7 +18,7 @@ import uuid
 from docker_lab import docker, read_json
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "lab-state/controller-lab"
+DATA = Path(os.environ.get("MCAST_LAB_DATA", ROOT / "lab-state/controller-lab")).expanduser().resolve()
 BIN = DATA / "bin/mcast-rs"
 NETWORK = "mcast-rs-controller"
 NODES = {"tx": "mcast-rs-ctl-tx", "rx1": "mcast-rs-ctl-rx1", "rx2": "mcast-rs-ctl-rx2"}
@@ -27,6 +27,9 @@ if PREFIX:
     assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}", PREFIX), "Unsafe lab prefix"
     NETWORK = PREFIX
     NODES = {node: f"{PREFIX}-{node}" for node in NODES}
+for extra in filter(None, os.environ.get("MCAST_LAB_EXTRA_NODES", "").split(",")):
+    assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,32}", extra), "Unsafe extra node name"
+    NODES[extra] = f"{NODES['tx'].removesuffix('-tx')}-{extra}"
 IMAGE = os.environ.get("MCAST_LAB_IMAGE", "mcast-rs:controller")
 LABEL = "io.mcast-rs.controller-lab=v1"
 

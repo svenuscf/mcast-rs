@@ -440,6 +440,8 @@ pub struct EndpointView {
     pub absent: bool,
     #[serde(default)]
     pub polled_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub last_contact_unix_ms: Option<u64>,
 }
 impl EndpointView {
     fn terminal(&self) -> bool {
@@ -503,8 +505,16 @@ pub enum Action {
     Stop,
     Reset,
     Shutdown,
-    Configure { stream: Stream },
-    ConfigureManagement { management: Management },
+    Configure {
+        stream: Stream,
+    },
+    ConfigureManagement {
+        management: Management,
+    },
+    ConfigureEndpoints {
+        sender: Endpoint,
+        receivers: Vec<Endpoint>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Control {
@@ -623,6 +633,9 @@ impl Runtime {
             .as_mut()
             .context("Endpoint is disconnected")?
             .call(self.view.controller_id, op);
+        if result.is_ok() {
+            self.view.endpoints[i].last_contact_unix_ms = Some(engine::now_ms());
+        }
         if self.clients[i].as_ref().is_some_and(|c| c.broken) {
             self.clients[i] = None;
             self.view.endpoints[i].connected = false;
@@ -814,6 +827,49 @@ impl Runtime {
                     self.stop(Some("Controller shutdown".into()));
                 }
             }
+            Action::ConfigureEndpoints { sender, receivers } => {
+                ensure!(
+                    ["IDLE", "COMPLETE"].contains(&self.view.state.as_str())
+                        && self.view.endpoints.iter().all(EndpointView::terminal),
+                    "Finish the run before changing endpoints"
+                );
+                let mut next = self.config.clone();
+                next.sender = sender;
+                next.receivers = receivers;
+                next.validate()?;
+                crate::console::validate_config(&self.root, &next)?;
+                // Retain the prior registry and its report link before clearing Live.
+                let archive = self.root.join("registries");
+                fs::create_dir_all(&archive)?;
+                engine::write_json(
+                    &archive.join(format!("{}.json", Uuid::new_v4())),
+                    &serde_json::json!({"config":self.config,"run":self.view.run_id,"report":self.view.report}),
+                )?;
+                let source: PathBuf = engine::read_json(&self.root.join("source.json"))?;
+                engine::write_json(&source, &next)?;
+                engine::write_json(&self.root.join("config.json"), &next)?;
+                self.clients.clear();
+                self.config = next;
+                let count = self.config.receivers.len() + 1;
+                self.clients = (0..count).map(|_| None).collect();
+                self.reconnect = vec![None; count];
+                self.polled = vec![None; count];
+                self.poll_cursor = 0;
+                self.round = None;
+                self.deadline = None;
+                self.abort_reason = None;
+                self.pending_reset = false;
+                self.view.endpoints = endpoint_views(&self.config);
+                self.view.expected_receivers = self.config.receivers.len();
+                self.view.ready_receivers = 0;
+                self.view.run_id = None;
+                self.view.report = None;
+                self.view.state = "IDLE".into();
+                self.view.delivery = "PENDING".into();
+                self.view.overall = "INCONCLUSIVE".into();
+                self.view.message =
+                    "Endpoint registry saved; previous results retained under rounds/".into();
+            }
             Action::ConfigureManagement { management } => {
                 ensure!(
                     ["IDLE", "COMPLETE"].contains(&self.view.state.as_str()),
@@ -822,6 +878,7 @@ impl Runtime {
                 let mut next = self.config.clone();
                 next.management = management;
                 next.validate()?;
+                crate::console::validate_config(&self.root, &next)?;
                 let source: PathBuf = engine::read_json(&self.root.join("source.json"))?;
                 engine::write_json(&source, &next)?;
                 engine::write_json(&self.root.join("config.json"), &next)?;
@@ -842,6 +899,7 @@ impl Runtime {
                 let mut next = self.config.clone();
                 next.stream = stream;
                 next.validate()?;
+                crate::console::validate_config(&self.root, &next)?;
                 let source: PathBuf = engine::read_json(&self.root.join("source.json"))?;
                 engine::write_json(&source, &next)?;
                 engine::write_json(&self.root.join("config.json"), &next)?;
@@ -852,7 +910,43 @@ impl Runtime {
         Ok(())
     }
     fn poll(&mut self) -> Result<()> {
-        if ["IDLE", "COMPLETE", "ERROR", "SHUTDOWN"].contains(&self.view.state.as_str()) {
+        if ["IDLE", "COMPLETE"].contains(&self.view.state.as_str()) {
+            for i in 0..self.view.endpoints.len() {
+                if !self.view.endpoints[i].connected
+                    && self.reconnect[i].is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                {
+                    match self.connect(i) {
+                        Ok(()) => self.view.endpoints[i].error = None,
+                        Err(e) => self.view.endpoints[i].error = Some(format!("{e:#}")),
+                    }
+                    self.publish()?;
+                } else if self.view.endpoints[i].connected
+                    && self.reconnect[i].is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                {
+                    self.reconnect[i] = Some(Instant::now());
+                    match self.rpc(i, Operation::Hello) {
+                        Ok(Reply::Info(info))
+                            if info.protocol == agent::PROTOCOL
+                                && info.role == self.view.endpoints[i].role =>
+                        {
+                            self.view.endpoints[i].info = Some(info);
+                            self.view.endpoints[i].error = None;
+                        }
+                        reply => {
+                            self.view.endpoints[i].error = Some(match reply {
+                                Err(e) => format!("{e:#}"),
+                                _ => "Invalid endpoint heartbeat".into(),
+                            });
+                            self.view.endpoints[i].connected = false;
+                            self.clients[i] = None;
+                        }
+                    }
+                    self.publish()?;
+                }
+            }
+            return Ok(());
+        }
+        if ["ERROR", "SHUTDOWN"].contains(&self.view.state.as_str()) {
             return Ok(());
         }
         let round = self.round.clone().context("Active state has no manifest")?;
@@ -1209,14 +1303,8 @@ pub fn validate_evidence(s: &Snapshot, round: &Round, role: Role) -> Result<()> 
     Ok(())
 }
 
-pub fn run(root: &Path) -> Result<()> {
-    let _lock = ProcessLock::acquire(&root.join("worker.lock"))?;
-    engine::write_json(&root.join("worker.pid.json"), &std::process::id())?;
-    let config: Config = engine::read_json(&root.join("config.json"))?;
-    config.validate()?;
-    let controller_id: Uuid = engine::read_json(&root.join("identity.json"))?;
-    let old: Option<View> = engine::read_json(&root.join("snapshot.json")).ok();
-    let endpoints: Vec<_> = config
+fn endpoint_views(config: &Config) -> Vec<EndpointView> {
+    config
         .endpoints()
         .iter()
         .enumerate()
@@ -1232,8 +1320,19 @@ pub fn run(root: &Path) -> Result<()> {
             prepared: false,
             absent: false,
             polled_unix_ms: None,
+            last_contact_unix_ms: None,
         })
-        .collect();
+        .collect()
+}
+
+pub fn run(root: &Path) -> Result<()> {
+    let _lock = ProcessLock::acquire(&root.join("worker.lock"))?;
+    engine::write_json(&root.join("worker.pid.json"), &std::process::id())?;
+    let config: Config = engine::read_json(&root.join("config.json"))?;
+    config.validate()?;
+    let controller_id: Uuid = engine::read_json(&root.join("identity.json"))?;
+    let old: Option<View> = engine::read_json(&root.join("snapshot.json")).ok();
+    let endpoints = endpoint_views(&config);
     let view = old.clone().unwrap_or(View {
         stream: config.stream.clone(),
         management: config.management.clone(),

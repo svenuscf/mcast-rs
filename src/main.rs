@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use mcast_rs::{
-    agent, controller, controller_ui,
+    agent, console, console_ui, controller, controller_ui,
     engine::{self, Manifest},
     profile::{self, Profile, Role},
     ui,
@@ -23,6 +23,43 @@ fn main() -> Result<()> {
                 _ => bail!("Agent role must be sender or receiver"),
             };
             agent::serve(role, &PathBuf::from(&args[2]))
+        }
+        Some("--console") if args.len() == 2 => console_ui::launch(&PathBuf::from(&args[1])),
+        Some("--console-create") if args.len() == 3 => {
+            console::create(&PathBuf::from(&args[1]), &PathBuf::from(&args[2]))?;
+            println!("{}", args[2]);
+            Ok(())
+        }
+        Some("--console-init") if args.len() == 2 => {
+            let project = console::load(&PathBuf::from(&args[1]))?;
+            console::ensure(&project, &PathBuf::from(&args[1]))?;
+            println!("{}", project.state_dir.display());
+            Ok(())
+        }
+        Some("--console-command") if args.len() == 4 => {
+            let project = console::load(&PathBuf::from(&args[1]))?;
+            let action = match args[3].as_str() {
+                "start" => controller::Action::Start,
+                "pause" => controller::Action::TogglePause,
+                "stop" => controller::Action::Stop,
+                "reset" => controller::Action::Reset,
+                "shutdown" => controller::Action::Shutdown,
+                _ => bail!("Unknown stream command"),
+            };
+            let mut matched = false;
+            let mut errors = Vec::new();
+            for stream in &project.streams {
+                if args[2] == "all" || args[2] == stream.id {
+                    matched = true;
+                    match console::command(stream, action.clone()) {
+                        Ok(id) => println!("{} {}", stream.id, id),
+                        Err(e) => errors.push(format!("{}: {e:#}", stream.id)),
+                    }
+                }
+            }
+            anyhow::ensure!(matched, "Unknown stream name");
+            anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
+            Ok(())
         }
         Some("--controller") if args.len() == 2 => controller_ui::launch(&PathBuf::from(&args[1])),
         Some("--controller-init") if args.len() == 2 => {
@@ -65,7 +102,7 @@ fn main() -> Result<()> {
         ),
         Some("--help" | "-h") => {
             println!(
-                "mcast-rs — multicast diagnostic prototype\n\n  mcast-rs --controller CONFIG  Coordinated control TUI\n  mcast-rs --controller-init CONFIG  Start detached controller\n  mcast-rs --controller-view DIR  Reattach controller UI\n  mcast-rs --controller-command DIR ACTION  start/pause/stop/reset/shutdown\n  mcast-rs --watch-agent DIR    Read-only managed endpoint monitor\n\n  mcast-rs                      Interactive terminal UI, Local mode\n  mcast-rs --sender             Standalone sender TUI\n  mcast-rs --receiver           Standalone receiver TUI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: i interface, m role, e export sender session.json, o import receiver session,\ns start/resume, p/Space pause sender, f finalize receiver, x stop, r local reset, q detach.\nStart receivers before sender. Network reset requires a fresh shared session exchange.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
+                "mcast-rs — multicast diagnostic prototype\n\n  mcast-rs --console CONFIG  Multi-stream controller console\n  mcast-rs --console-create BASE_CONFIG FILE  Import first stream\n  mcast-rs --console-init CONFIG  Start stream controllers without traffic\n  mcast-rs --console-command CONFIG STREAM|all ACTION\n\n  mcast-rs --controller CONFIG  Coordinated control TUI\n  mcast-rs --controller-init CONFIG  Start detached controller\n  mcast-rs --controller-view DIR  Reattach controller UI\n  mcast-rs --controller-command DIR ACTION  start/pause/stop/reset/shutdown\n  mcast-rs --watch-agent DIR    Read-only managed endpoint monitor\n\n  mcast-rs                      Interactive terminal UI, Local mode\n  mcast-rs --sender             Standalone sender TUI\n  mcast-rs --receiver           Standalone receiver TUI\n  mcast-rs --interfaces         List interface names and IPv4 addresses\n  mcast-rs --profile FILE       Open TUI with a saved JSON profile\n  mcast-rs --attach RUN_DIR     Attach TUI to an existing worker/result\n  mcast-rs --smoke              100 packets on IPv4 loopback; saves evidence\n  mcast-rs --headless FILE DIR  Run a profile synchronously; create new DIR\n\nTUI: i interface, m role, e export sender session.json, o import receiver session,\ns start/resume, p/Space pause sender, f finalize receiver, x stop, r local reset, q detach.\nStart receivers before sender. Network reset requires a fresh shared session exchange.\nTiming is UNQUALIFIED; this prototype cannot issue acceptance PASS."
             );
             Ok(())
         }

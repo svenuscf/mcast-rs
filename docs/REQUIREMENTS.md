@@ -275,3 +275,19 @@ not imply they already exist.
 - Document that SSH client marking is one direction and the current connection
   also carries evidence. Independent bulk marking, physical deployment and
   congestion/scale qualification remain future work.
+
+## Implemented console and registry controls (0.4)
+
+- A console groups named, independently coordinated streams with one sender and
+  a declared receiver registry each. Each stream has independent run IDs and
+  complete per-endpoint results; no cross-stream simultaneous-start guarantee.
+- The endpoint view identifies controller/sender/receiver roles, management
+  targets, multicast interface/IP, states, packet counts and measured PPS.
+- Operators add/edit/remove receivers and edit the sender between completed
+  tests. Active tests freeze configuration; previous registries/reports remain.
+- Adding a stream isolates agent roots and controller/evidence directories.
+  Cross-stream edits reject shared agent roots and duplicate destination ports.
+- GitHub CI checks Linux/macOS code quality, multicast/terminal lifecycle and
+  Linux container integration including concurrent senders and registry changes.
+- Traffic budgets are per stream. Software bridges and namespaces do not prove
+  physical receiver diversity, 1,000-receiver scale or qualified timing.

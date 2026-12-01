@@ -1,7 +1,14 @@
-target
 .git
+.github
+target
 runs
 lab-state
 artifacts
+**/__pycache__
+*.pyc
 profile.json
 session.json
+console.json
+console-*
+.env
+.env.*

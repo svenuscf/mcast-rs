@@ -43,14 +43,16 @@ does not claim the 1,000-receiver timing acceptance target.
 Standalone sender/receiver roles and a controller workflow are implemented.
 Version 0.2 adds process/SSH agent registration, a fixed expected receiver set,
 readiness-gated sender release, coordinated lifecycle/reset, automatic finalization,
-and complete checksummed evidence collection. A separate three-container lab
+and complete checksummed evidence collection. Version 0.4 adds a multi-stream
+console, independent sender/receiver sets, editable idle registries, measured
+endpoint rates and GitHub CI. A separate three-container lab
 exercises two receivers. Readiness is socket membership, not yet warm-up traffic
 qualification; large-scale qualification, richer protocol scenarios, and timing
 remain outstanding. See CONTROLLER.md for the supported workflow and limits.
 
 - Add authenticated agents, frozen manifests, readiness, warm-up, heartbeats,
   and resumable evidence collection.
-- Add multiple streams and per-stream receiver sets.
+- Implemented in 0.4: multiple streams and per-stream receiver sets.
 - Validate ASM and SSM joins in a routed lab; retain IGMP packet evidence.
 - Separate emulated scale from independent physical network endpoints.
 
@@ -93,7 +95,8 @@ be considered after correctness and instrument limits are established.
 4. Confirm the acceptance boundary: kernel receipt initially, or NIC receipt
    required from the beginning; identify available PTP and timestamp hardware.
 5. Set the drain deadline and acceptable evidence collection/finalization time.
-6. Choose a license for new work and a remote hosting destination when wanted.
+6. Choose a license for new work. The owner selected public GitHub hosting at
+   `svenuscf/mcast-rs`.
 
 These choices do not prevent drafting or reviewing this repository. They do
 prevent claiming a particular deployment or performance envelope as agreed.

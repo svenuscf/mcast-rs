@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "state_dir": "/var/tmp/mcast-rs/controller-example",
+  "sender": {
+    "id": "sender-a",
+    "interface": "eth0",
+    "source": "192.0.2.10",
+    "transport": {
+      "kind": "ssh",
+      "host": "tester@sender.example",
+      "executable": "mcast-rs",
+      "root": "/var/tmp/mcast-rs/agent-example"
+    }
+  },
+  "receivers": [
+    {
+      "id": "receiver-a",
+      "interface": "eth0",
+      "source": "192.0.2.20",
+      "transport": {
+        "kind": "ssh",
+        "host": "tester@receiver.example",
+        "executable": "mcast-rs",
+        "root": "/var/tmp/mcast-rs/agent-example"
+      }
+    }
+  ],
+  "stream": {
+    "group": "239.20.20.1",
+    "port": 5100,
+    "ttl": 1,
+    "payload_bytes": 256,
+    "pps": 200,
+    "packets": 10000,
+    "drain_ms": 500,
+    "dscp": 0
+  },
+  "rpc_timeout_ms": 3000,
+  "readiness_timeout_ms": 15000,
+  "management": {
+    "poll_ms": 1000,
+    "telemetry_bytes_per_sec": 65536,
+    "evidence_bytes_per_sec": 262144,
+    "ssh_dscp": null
+  }
+}

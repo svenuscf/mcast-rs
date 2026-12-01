@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  rust:
+    name: Rust / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install stable Rust and checks
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --locked --all-targets
+      - name: Build
+        run: cargo build --locked
+      - name: Local multicast and actual terminal lifecycle
+        run: python3 scripts/check_local_prototype.py
+      - name: Retain diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-${{ matrix.os }}
+          path: runs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  network:
+    name: Linux multicast and controller integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MCAST_LAB_PREFIX: mcast-rs-ci
+      MCAST_LAB_IMAGE: mcast-rs:ci
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build Linux image and unit tests
+        run: docker build -t "$MCAST_LAB_IMAGE" .
+      - name: Create private multicast lab
+        run: python3 scripts/controller_lab.py setup
+      - name: Delivery, readiness, pause, reset, stop and tail loss
+        run: python3 scripts/controller_lab.py test
+      - name: Existing controller terminal and read-only monitors
+        run: python3 scripts/check_controller_ui.py
+      - name: Receiver configuration and concurrent sender streams through the TUI
+        run: python3 scripts/check_console_ui.py
+      - name: Controller crash recovery
+        run: python3 scripts/controller_lab.py recovery
+      - name: Clean up owned lab
+        if: always()
+        run: python3 scripts/controller_lab.py down
+      - name: Retain manifests, logs and full results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: network-evidence
+          path: lab-state/controller-lab/tests/
+          if-no-files-found: ignore
+          retention-days: 7

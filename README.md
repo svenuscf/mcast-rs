@@ -3,18 +3,42 @@
 A Rust multicast test instrument with an interactive terminal UI, continuing
 [Chun Fung Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
 
-**Status: coordinated diagnostic prototype (0.3).** The project name is provisional.
-This repository was initialized on 1 December 2026. Distributed acceptance and
-qualified timing are still planned work.
+[![CI](https://github.com/svenuscf/mcast-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/svenuscf/mcast-rs/actions/workflows/ci.yml)
 
-The [controller workflow](docs/CONTROLLER.md) now manages one sender and a fixed
-receiver registry: readiness-gated Start, coordinated Pause/Stop/Reset, automatic
-receiver finalization, and checksummed result collection. Version 0.3 adds a
-Management page for polling/bandwidth budgets, multicast DSCP, optional SSH
-marking, and paced evidence collection. See the guide for the limits of these
-application traffic budgets. Existing standalone
-modes remain available. The controller is deployed in its own clab-ubuntu Docker
-lab; it does not replace the original sender/receiver lab.
+**Status: multi-stream diagnostic prototype (0.4).** Arrival timestamps, clock
+qualification, the 1,000-receiver scale gate and 10 ms acceptance remain future
+work. Complete delivery alone never produces an acceptance PASS.
+
+The [multi-stream console](docs/CONSOLE.md) manages named streams, each with its
+own sender, receivers, sequence space and preserved results. Open a stream and
+press **5 Endpoints** to see CONTROL / SENDER / RECEIVER roles, management
+locations, endpoint states, packet counts and measured PPS. Add, edit or remove
+receivers between tests; the registry is frozen during each test.
+
+The [controller workflow](docs/CONTROLLER.md) retains readiness-gated Start,
+Pause/Stop/Reset, automatic tail-loss finalization, checksummed result collection,
+optional DSCP and management traffic pacing. Standalone modes remain available.
+GitHub [CI](docs/CI.md) exercises code quality, real multicast sockets, terminal
+controls, receiver changes and concurrent sender streams.
+
+## Try the console on a Linux Docker host
+
+```sh
+docker build -t mcast-rs:controller .
+python3 scripts/controller_lab.py setup
+python3 scripts/stage_console_lab.py
+lab-state/controller-lab/bin/mcast-rs --console lab-state/controller-lab/console.json
+```
+
+This creates an isolated software bridge, two senders, two receivers and one
+spare receiver. No multicast is generated until **s** starts the selected stream
+or **S** starts all streams. **Enter** opens the selected stream; **5** opens its
+endpoint list. **n** adds a stream/sender from the selected stream's template.
+Each stream requires a distinct UDP port in the current socket implementation.
+
+For real hosts, edit [the SSH example](examples/controller.ssh.json), install the
+same binary version on each endpoint, then import it with `--console-create`.
+See the console guide for the exact role states, configuration and scope.
 
 ## Why this exists
 
