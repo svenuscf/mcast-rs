@@ -1,7 +1,7 @@
 # mcast-rs
 
 A Rust multicast test instrument with an interactive terminal UI, continuing
-[Chun Fung Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
+[Gary Wong's original Java multicast tester](https://github.com/svenuscf/mcast).
 
 [![CI](https://github.com/svenuscf/mcast-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/svenuscf/mcast-rs/actions/workflows/ci.yml)
 

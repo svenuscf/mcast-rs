@@ -2,7 +2,7 @@
 
 ## Origin
 
-Chun Fung Wong developed the original multicast tester roughly twenty years
+Gary Wong developed the original multicast tester roughly twenty years
 before this project. Its Java sender and receiver provided configurable traffic,
 sequence-based loss indication, live counters, and conspicuous status changes.
 The available source identifies a version 2.0 revision dated 5 September 2016.
